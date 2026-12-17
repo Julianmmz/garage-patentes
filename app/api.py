@@ -4,6 +4,9 @@
 
 Todo pide haber entrado con usuario y clave, salvo la página de login. La caja
 puede cargar cobros con un token de API en lugar de una sesión.
+
+Lo que puede hacer cada rol está en `auth.PERMISOS` y se controla acá, en el
+servidor: el panel solo oculta lo que el servidor ya no manda.
 """
 
 from __future__ import annotations
@@ -47,11 +50,31 @@ def _token_sesion(request: Request) -> str | None:
     return request.cookies.get(COOKIE)
 
 
-def usuario_actual(request: Request, con=Depends(_con)) -> str:
+def usuario_actual(request: Request, con=Depends(_con)) -> dict:
     usuario = auth.usuario_de_sesion(con, _token_sesion(request))
     if usuario is None:
         raise HTTPException(401, "Hay que iniciar sesión.")
     return usuario
+
+
+def requiere(permiso: str):
+    def dependencia(usuario: dict = Depends(usuario_actual)) -> dict:
+        if not auth.puede(usuario["rol"], permiso):
+            raise HTTPException(403, "Tu usuario no tiene permiso para esto.")
+        return usuario
+    return dependencia
+
+
+def _sin_plata(r: dict) -> dict:
+    """Saca los montos del reporte para quien no puede verlos."""
+    for k in ("esperado", "cobrado", "en_riesgo"):
+        r["resumen"].pop(k, None)
+    for a in r["alertas"]:
+        a["monto"], a["plata"] = 0, ""
+    for e in r["estadias"]:
+        e["esperado"] = e["cobrado"] = None
+    r["cobros"] = [{k: v for k, v in c.items() if k != "monto"} for c in r["cobros"]]
+    return r
 
 
 def _exigir_csrf(request: Request) -> None:
@@ -125,29 +148,31 @@ def logout(request: Request, response: Response, con=Depends(_con)):
 
 
 @app.get("/api/yo")
-def yo(usuario: str = Depends(usuario_actual)):
-    return {"usuario": usuario}
+def yo(usuario: dict = Depends(usuario_actual)):
+    return {**usuario, "nombre_rol": auth.NOMBRE_ROL[usuario["rol"]],
+            "permisos": sorted(auth.PERMISOS[usuario["rol"]])}
 
 
 # --- Datos --------------------------------------------------------------------
 
 @app.get("/api/reporte")
 def api_reporte(desde: datetime | None = Query(None), hasta: datetime | None = Query(None),
-                usuario: str = Depends(usuario_actual), con=Depends(_con)):
+                usuario: dict = Depends(requiere("ver_panel")), con=Depends(_con)):
     if desde is None or hasta is None:
         d, h = periodo_por_defecto(con)
         desde, hasta = desde or d, hasta or h
-    return reporte(con, CONFIG, desde, hasta)
+    r = reporte(con, CONFIG, desde, hasta)
+    return r if auth.puede(usuario["rol"], "ver_plata") else _sin_plata(r)
 
 
 @app.get("/api/camaras")
-def api_camaras(usuario: str = Depends(usuario_actual), con=Depends(_con)):
+def api_camaras(usuario: dict = Depends(requiere("ver_panel")), con=Depends(_con)):
     """Estado de las cámaras en vivo (vacío si no se usa `vivo`)."""
     return camaras(con)
 
 
 @app.get("/fotos/{nombre}")
-def foto(nombre: str, usuario: str = Depends(usuario_actual)):
+def foto(nombre: str, usuario: dict = Depends(requiere("ver_panel"))):
     # Solo nombres simples: nada de "../" para leer otros archivos.
     if not _FOTO.match(nombre):
         raise HTTPException(404)
@@ -171,15 +196,116 @@ def api_cobro(c: Cobro, request: Request, con=Depends(_con)):
     o una persona desde el panel con su sesión."""
     autorizacion = request.headers.get("authorization", "")
     if autorizacion.lower().startswith("bearer "):
-        if auth.token_valido(con, autorizacion[7:].strip()) is None:
+        nombre_token = auth.token_valido(con, autorizacion[7:].strip())
+        if nombre_token is None:
             raise HTTPException(401, "Token inválido.")
+        cargado_por = f"token:{nombre_token}"
     else:
-        if auth.usuario_de_sesion(con, _token_sesion(request)) is None:
+        usuario = auth.usuario_de_sesion(con, _token_sesion(request))
+        if usuario is None:
             raise HTTPException(401, "Hay que iniciar sesión.")
+        if not auth.puede(usuario["rol"], "cargar_cobros"):
+            raise HTTPException(403, "Tu usuario no tiene permiso para esto.")
         _exigir_csrf(request)
+        cargado_por = usuario["usuario"]
     patente = normalizar(c.patente)
     if not es_valida(patente):
         raise HTTPException(422, f"'{c.patente}' no es una patente argentina válida")
-    id_ = registrar_cobro(con, c.hora.isoformat(), patente, c.monto, c.medio, c.operador)
+    id_ = registrar_cobro(con, c.hora.isoformat(), patente, c.monto, c.medio, c.operador, cargado_por)
     con.commit()
     return {"id": id_, "patente": patente}
+
+
+# --- Administración (solo dueño) -------------------------------------------------
+
+class NuevoUsuario(BaseModel):
+    usuario: str = Field(max_length=40)
+    clave: str = Field(max_length=256)
+    rol: str
+
+
+class CambioUsuario(BaseModel):
+    rol: str | None = None
+    clave: str | None = Field(None, max_length=256)
+
+
+def _error_usuario(e: auth.ErrorUsuario):
+    raise HTTPException(400, str(e))
+
+
+@app.get("/api/usuarios")
+def api_usuarios(usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    return auth.listar_usuarios(con)
+
+
+@app.post("/api/usuarios", status_code=201)
+def api_crear_usuario(datos: NuevoUsuario, request: Request,
+                      usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    _exigir_csrf(request)
+    if auth.rol_de(con, datos.usuario) is not None:
+        raise HTTPException(409, "Ya existe ese usuario.")
+    try:
+        rol = auth.crear_usuario(con, datos.usuario, datos.clave, datos.rol)
+    except auth.ErrorUsuario as e:
+        _error_usuario(e)
+    log.info("Usuario creado: %r (%s) por %r", datos.usuario, rol, usuario["usuario"])
+    return {"usuario": datos.usuario.strip().lower(), "rol": rol}
+
+
+@app.patch("/api/usuarios/{nombre}")
+def api_cambiar_usuario(nombre: str, datos: CambioUsuario, request: Request,
+                        usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    _exigir_csrf(request)
+    if auth.rol_de(con, nombre) is None:
+        raise HTTPException(404, "No existe ese usuario.")
+    try:
+        if datos.clave:
+            auth.crear_usuario(con, nombre, datos.clave)
+        if datos.rol:
+            auth.cambiar_rol(con, nombre, datos.rol)
+    except auth.ErrorUsuario as e:
+        _error_usuario(e)
+    log.info("Usuario modificado: %r por %r", nombre, usuario["usuario"])
+    return {"usuario": nombre, "rol": auth.rol_de(con, nombre)}
+
+
+@app.delete("/api/usuarios/{nombre}")
+def api_borrar_usuario(nombre: str, request: Request,
+                       usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    _exigir_csrf(request)
+    if nombre.strip().lower() == usuario["usuario"]:
+        raise HTTPException(400, "No podés borrar tu propio usuario.")
+    try:
+        if not auth.borrar_usuario(con, nombre):
+            raise HTTPException(404, "No existe ese usuario.")
+    except auth.ErrorUsuario as e:
+        _error_usuario(e)
+    log.info("Usuario borrado: %r por %r", nombre, usuario["usuario"])
+    return {"ok": True}
+
+
+class NuevoToken(BaseModel):
+    nombre: str = Field(min_length=1, max_length=40)
+
+
+@app.get("/api/tokens")
+def api_tokens(usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    return auth.listar_tokens(con)
+
+
+@app.post("/api/tokens", status_code=201)
+def api_crear_token(datos: NuevoToken, request: Request,
+                    usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    _exigir_csrf(request)
+    log.info("Token creado: %r por %r", datos.nombre, usuario["usuario"])
+    return {"token": auth.crear_token(con, datos.nombre.strip())}
+
+
+@app.delete("/api/tokens/{id_}")
+def api_borrar_token(id_: str, request: Request,
+                     usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    _exigir_csrf(request)
+    if not auth.borrar_token(con, id_):
+        raise HTTPException(404, "No existe ese token.")
+    log.info("Token borrado: %s por %r", id_, usuario["usuario"])
+    return {"ok": True}

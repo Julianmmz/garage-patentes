@@ -27,6 +27,7 @@ class Alerta:
     detalle: str
     fotos: list[str] = field(default_factory=list)
     monto: int = 0         # plata en juego, si aplica
+    plata: str = ""        # la parte del texto con montos (solo la ve el dueño)
 
 
 @dataclass
@@ -53,6 +54,10 @@ def _lapso(corte: dict) -> str:
     if corte.get("en_curso"):
         return f"desde las {_dt(corte['desde']):%H:%M} y sigue así"
     return f"de {_dt(corte['desde']):%H:%M} a {_dt(corte['hasta']):%H:%M}"
+
+
+def _pesos(n: int) -> str:
+    return f"${n:,}".replace(",", ".")
 
 
 def _fotos(*pasadas) -> list[str]:
@@ -189,13 +194,14 @@ def conciliar(pasadas: list[dict], cortes: list[dict], cobros: list[dict],
                     "salida_sin_cobro", "alta", salida["inicio"], patente,
                     f"Estuvo {minutos // 60} h {minutos % 60:02d} min "
                     f"({hora_ref:%H:%M} a {_dt(salida['inicio']):%H:%M}) y no hay ningún cobro "
-                    f"cargado. Tarifa: ${esperado:,}.".replace(",", "."), fotos, esperado))
+                    "cargado.", fotos, esperado, f"Tarifa: {_pesos(esperado)}."))
             elif esperado - cobrado > cfg.diferencia_tolerada:
                 estado = "cobro_menor"
                 alertas.append(Alerta(
                     "cobro_menor", "alta", salida["inicio"], patente,
-                    f"Estuvo {minutos // 60} h {minutos % 60:02d} min; tarifa ${esperado:,}, "
-                    f"cobrado ${cobrado:,}.".replace(",", "."), fotos, esperado - cobrado))
+                    f"Estuvo {minutos // 60} h {minutos % 60:02d} min y lo cobrado no cubre la tarifa.",
+                    fotos, esperado - cobrado,
+                    f"Tarifa {_pesos(esperado)}, cobrado {_pesos(cobrado)}."))
 
         if confianza < cfg.confianza_minima:
             if estado == "ok":
@@ -215,8 +221,8 @@ def conciliar(pasadas: list[dict], cortes: list[dict], cobros: list[dict],
     for c in cobros_libres:
         alertas.append(Alerta(
             "cobro_sin_vehiculo", "baja", c["hora"], c["patente"],
-            f"Cobro de ${c['monto']:,} sin un auto detectado que coincida "
-            "(¿patente mal tipeada en la caja?).".replace(",", ".")))
+            "Cobro sin un auto detectado que coincida (¿patente mal tipeada en la caja?).",
+            plata=f"Monto: {_pesos(c['monto'])}."))
 
     for c in cortes:
         mins = int((_dt(c["hasta"]) - _dt(c["desde"])).total_seconds() // 60)

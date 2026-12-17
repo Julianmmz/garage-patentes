@@ -6,6 +6,12 @@
 - La caja carga cobros con un token de API (`Authorization: Bearer ...`), que
   se crea desde la línea de comandos y se muestra una sola vez.
 - Después de varios intentos fallidos, ese usuario queda bloqueado unos minutos.
+
+Roles:
+- dueño: ve todo, incluida la plata, y administra usuarios y tokens.
+- encargado: opera el garage. Ve alertas, estadías, fotos y cámaras, y carga
+  cobros (quedan firmados con su usuario), pero no ve montos ni totales: la
+  conciliación de plata es para el dueño.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import sqlite3
 import threading
@@ -22,6 +29,22 @@ from datetime import datetime, timedelta
 # scrypt: costo pensado para que probar claves por fuerza bruta sea lento.
 _N, _R, _P = 2**14, 8, 1
 CLAVE_MINIMA = 10
+
+ROLES = ("dueno", "encargado")
+NOMBRE_ROL = {"dueno": "dueño", "encargado": "encargado"}
+# Qué puede hacer cada rol. Para cambiar lo que ve el encargado, tocar acá.
+PERMISOS = {
+    "dueno": {"ver_panel", "cargar_cobros", "ver_plata", "administrar"},
+    "encargado": {"ver_panel", "cargar_cobros"},
+}
+
+
+class ErrorUsuario(ValueError):
+    """Un pedido sobre usuarios que no se puede hacer (con un mensaje para mostrar)."""
+
+
+def puede(rol: str, permiso: str) -> bool:
+    return permiso in PERMISOS.get(rol, set())
 
 
 def hash_clave(clave: str) -> str:
@@ -55,30 +78,72 @@ def _ahora() -> datetime:
 
 # --- Usuarios -----------------------------------------------------------------
 
-def crear_usuario(con: sqlite3.Connection, usuario: str, clave: str) -> None:
+def _rol_valido(rol: str) -> str:
+    rol = rol.replace("ñ", "n").strip().lower()
+    if rol not in ROLES:
+        raise ErrorUsuario("El rol tiene que ser 'dueño' o 'encargado'.")
+    return rol
+
+
+def _cantidad_duenos(con: sqlite3.Connection) -> int:
+    return con.execute("SELECT COUNT(*) FROM usuarios WHERE rol = 'dueno'").fetchone()[0]
+
+
+def rol_de(con: sqlite3.Connection, usuario: str) -> str | None:
+    fila = con.execute("SELECT rol FROM usuarios WHERE usuario = ?", (usuario.strip().lower(),)).fetchone()
+    return fila["rol"] if fila else None
+
+
+def crear_usuario(con: sqlite3.Connection, usuario: str, clave: str, rol: str | None = None) -> str:
+    """Crea el usuario o, si ya existe, le cambia la clave (y el rol, si se indica).
+
+    Sin rol: el primer usuario es dueño y los siguientes, encargados.
+    Devuelve el rol con el que quedó."""
     usuario = usuario.strip().lower()
-    if not usuario:
-        raise ValueError("Falta el nombre de usuario.")
+    if not re.fullmatch(r"[a-z0-9._-]{2,40}", usuario):
+        raise ErrorUsuario("El usuario tiene que tener de 2 a 40 letras sin tilde, números, '.', '-' o '_'.")
     if len(clave) < CLAVE_MINIMA:
-        raise ValueError(f"La clave tiene que tener al menos {CLAVE_MINIMA} caracteres.")
+        raise ErrorUsuario(f"La clave tiene que tener al menos {CLAVE_MINIMA} caracteres.")
+    actual = rol_de(con, usuario)
+    if rol is None:
+        rol = actual or ("encargado" if hay_usuarios(con) else "dueno")
+    rol = _rol_valido(rol)
+    if actual == "dueno" and rol != "dueno" and _cantidad_duenos(con) == 1:
+        raise ErrorUsuario("Es el único dueño: primero hay que crear otro.")
     con.execute(
-        "INSERT INTO usuarios (usuario, clave_hash, creado) VALUES (?,?,?) "
-        "ON CONFLICT(usuario) DO UPDATE SET clave_hash=excluded.clave_hash",
-        (usuario, hash_clave(clave), _ahora().isoformat()))
+        "INSERT INTO usuarios (usuario, clave_hash, rol, creado) VALUES (?,?,?,?) "
+        "ON CONFLICT(usuario) DO UPDATE SET clave_hash=excluded.clave_hash, rol=excluded.rol",
+        (usuario, hash_clave(clave), rol, _ahora().isoformat()))
     # Cambiar la clave cierra las sesiones abiertas de ese usuario.
     con.execute("DELETE FROM sesiones WHERE usuario = ?", (usuario,))
+    con.commit()
+    return rol
+
+
+def cambiar_rol(con: sqlite3.Connection, usuario: str, rol: str) -> None:
+    usuario = usuario.strip().lower()
+    rol = _rol_valido(rol)
+    actual = rol_de(con, usuario)
+    if actual is None:
+        raise ErrorUsuario("No existe ese usuario.")
+    if actual == "dueno" and rol != "dueno" and _cantidad_duenos(con) == 1:
+        raise ErrorUsuario("Es el único dueño: primero hay que crear otro.")
+    con.execute("UPDATE usuarios SET rol = ? WHERE usuario = ?", (rol, usuario))
     con.commit()
 
 
 def borrar_usuario(con: sqlite3.Connection, usuario: str) -> bool:
-    cur = con.execute("DELETE FROM usuarios WHERE usuario = ?", (usuario.strip().lower(),))
+    usuario = usuario.strip().lower()
+    if rol_de(con, usuario) == "dueno" and _cantidad_duenos(con) == 1:
+        raise ErrorUsuario("Es el único dueño: no se puede borrar.")
+    cur = con.execute("DELETE FROM usuarios WHERE usuario = ?", (usuario,))
     con.commit()
     return cur.rowcount > 0
 
 
 def listar_usuarios(con: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in con.execute(
-        "SELECT usuario, creado, ultimo_ingreso FROM usuarios ORDER BY usuario")]
+        "SELECT usuario, rol, creado, ultimo_ingreso FROM usuarios ORDER BY rol, usuario")]
 
 
 def hay_usuarios(con: sqlite3.Connection) -> bool:
@@ -106,14 +171,17 @@ def abrir_sesion(con: sqlite3.Connection, usuario: str, horas: float) -> str:
     return token
 
 
-def usuario_de_sesion(con: sqlite3.Connection, token: str | None) -> str | None:
+def usuario_de_sesion(con: sqlite3.Connection, token: str | None) -> dict | None:
+    """{'usuario', 'rol'} si la sesión es válida. El rol se lee en cada pedido:
+    un cambio de rol vale enseguida, sin tener que volver a entrar."""
     if not token:
         return None
-    fila = con.execute("SELECT usuario, expira FROM sesiones WHERE token_hash = ?",
-                       (_sha(token),)).fetchone()
+    fila = con.execute(
+        "SELECT s.usuario, s.expira, u.rol FROM sesiones s JOIN usuarios u USING (usuario) "
+        "WHERE s.token_hash = ?", (_sha(token),)).fetchone()
     if fila is None or datetime.fromisoformat(fila["expira"]) < _ahora():
         return None
-    return fila["usuario"]
+    return {"usuario": fila["usuario"], "rol": fila["rol"]}
 
 
 def cerrar_sesion(con: sqlite3.Connection, token: str | None) -> None:

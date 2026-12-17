@@ -79,7 +79,8 @@ def test_login_y_logout(cliente):
     assert r.status_code == 200
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=strict" in cookie
-    assert cliente.get("/api/yo").json() == {"usuario": "duena"}
+    yo = cliente.get("/api/yo").json()
+    assert yo["usuario"] == "duena" and yo["rol"] == "dueno"
     assert cliente.get("/api/reporte").status_code == 200
     assert cliente.get("/", follow_redirects=False).status_code == 200
 
@@ -132,7 +133,7 @@ def test_sesion_vencida(cliente, cfg, monkeypatch):
 def test_estado_login(cliente, cfg):
     assert cliente.get("/api/estado-login").json() == {"hay_usuarios": True}
     with sesion(cfg.db) as con:
-        auth.borrar_usuario(con, "duena")
+        con.execute("DELETE FROM usuarios")
     assert cliente.get("/api/estado-login").json() == {"hay_usuarios": False}
 
 

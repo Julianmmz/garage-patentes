@@ -96,6 +96,13 @@
   .cobro { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radio); padding: 14px 16px;
            display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
   .cobro label { display: grid; font-size: 12px; color: var(--muted); gap: 3px; }
+  .cobro select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  .msg { font-size: 13px; }
+  .ayuda { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  .token { font-family: ui-monospace, monospace; background: #fff7e6; border: 1px solid #f0d9a8;
+           padding: 4px 8px; border-radius: 6px; user-select: all; word-break: break-all; }
+  td select { font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  button.peligro { background: transparent; color: var(--alta); border: 1px solid var(--line); padding: 4px 10px; font-size: 13px; }
   .cobro input { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
   #msg { font-size: 13px; }
   dialog { border: 0; border-radius: 12px; padding: 0; max-width: 92vw; }
@@ -138,7 +145,10 @@
   <h2>Estadías</h2>
   <div style="overflow-x:auto"><table id="tabla"></table></div>
 
-  <h2>Registrar un cobro (lo que haría la caja)</h2>
+  <h2>Cobros cargados</h2>
+  <div style="overflow-x:auto"><table id="tabla-cobros"></table></div>
+
+  <h2>Registrar un cobro</h2>
   <form class="cobro" id="form-cobro">
     <label>Hora <input type="datetime-local" name="hora" required></label>
     <label>Patente <input name="patente" placeholder="AB123CD" required size="9"></label>
@@ -147,6 +157,28 @@
     <button>Cargar</button>
     <span id="msg"></span>
   </form>
+
+  <section id="admin" hidden>
+    <h2>Usuarios</h2>
+    <div style="overflow-x:auto"><table id="tabla-usuarios"></table></div>
+    <form class="cobro" id="form-usuario" autocomplete="off">
+      <label>Usuario <input name="usuario" required pattern="[A-Za-z0-9._\-]{2,40}" size="12"></label>
+      <label>Clave inicial <input name="clave" type="password" required minlength="10" autocomplete="new-password"></label>
+      <label>Rol <select name="rol"><option value="encargado">Encargado</option><option value="dueno">Dueño</option></select></label>
+      <button>Crear usuario</button>
+      <span class="msg" id="msg-usuario"></span>
+    </form>
+    <p class="ayuda">El <b>dueño</b> ve todo, incluida la plata, y administra los accesos.
+      El <b>encargado</b> ve alertas, estadías y cámaras, y carga cobros, pero no ve montos.</p>
+
+    <h2>Tokens de la caja</h2>
+    <div style="overflow-x:auto"><table id="tabla-tokens"></table></div>
+    <form class="cobro" id="form-token">
+      <label>Nombre <input name="nombre" required value="caja" size="12"></label>
+      <button>Crear token</button>
+      <span class="msg" id="msg-token"></span>
+    </form>
+  </section>
 </main>
 <dialog id="visor" onclick="this.close()"><img alt=""></dialog>
 
@@ -169,6 +201,8 @@ const pesos = (n) => "$" + Math.round(n).toLocaleString("es-AR");
 const hhmm = (iso) => iso ? iso.slice(11, 16) : "—";
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 let datos = null;
+let yo = { permisos: [] };
+const puede = (p) => yo.permisos.includes(p);
 
 // Todos los pedidos pasan por acá: mandan el encabezado anti-CSRF y, si la
 // sesión venció, vuelven al login.
@@ -201,12 +235,14 @@ async function cargar(params = "") {
 }
 
 function pintar() {
-  const s = datos.resumen;
+  const s = datos.resumen, plata = puede("ver_plata");
   $("#kpis").innerHTML = [
     [s.vehiculos, `Vehículos (${s.clientes} clientes)`],
-    [pesos(s.esperado), "A cobrar según cámaras"],
-    [pesos(s.cobrado), "Cargado en caja"],
-    [pesos(s.en_riesgo), "Plata en duda", "riesgo"],
+    ...(plata ? [
+      [pesos(s.esperado), "A cobrar según cámaras"],
+      [pesos(s.cobrado), "Cargado en caja"],
+      [pesos(s.en_riesgo), "Plata en duda", "riesgo"],
+    ] : []),
     [s.alertas_altas, "Alertas importantes", s.alertas_altas ? "riesgo" : ""],
   ].map(([v, l, c]) => `<div class="kpi ${c || ""}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
 
@@ -230,21 +266,28 @@ function pintar() {
         ${a.monto > 0 ? `<span class="monto">${pesos(a.monto)}</span>` : ""}
       </div>
       <div class="fotos">${fotos(a.fotos)}</div>
-      <div class="detalle">${esc(a.detalle)}</div>
+      <div class="detalle">${esc(a.detalle)}${a.plata ? ` <b>${esc(a.plata)}</b>` : ""}</div>
     </article>`).join("") : '<div class="vacio">Sin alertas en este filtro.</div>';
 
   pintarLinea();
 
   $("#tabla").innerHTML = `<thead><tr><th>Patente</th><th>Entrada</th><th>Salida</th><th>Tipo</th>
-    <th class="n">Tarifa</th><th class="n">Cobrado</th><th>Estado</th><th>Notas</th></tr></thead><tbody>` +
+    ${plata ? '<th class="n">Tarifa</th><th class="n">Cobrado</th>' : ""}<th>Estado</th><th>Notas</th></tr></thead><tbody>` +
     datos.estadias.map((e) => {
       const [t, c] = ESTADO[e.estado] || [e.estado, "var(--info)"];
       return `<tr><td>${placa(e.patente)}</td><td>${hhmm(e.entrada)}</td><td>${hhmm(e.salida)}</td>
-        <td>${e.categoria}</td><td class="n">${e.categoria === "cliente" && e.salida && e.entrada ? pesos(e.esperado) : "—"}</td>
-        <td class="n">${e.cobrado ? pesos(e.cobrado) : "—"}</td>
+        <td>${e.categoria}</td>${plata ? `<td class="n">${e.categoria === "cliente" && e.salida && e.entrada ? pesos(e.esperado) : "—"}</td>
+        <td class="n">${e.cobrado ? pesos(e.cobrado) : "—"}</td>` : ""}
         <td><span class="estado" style="--c:${c}">${t}</span></td>
         <td class="nota">${e.notas.map(esc).join("<br>")}${e.confianza < 0.6 ? `<br>Confianza de lectura: ${Math.round(e.confianza * 100)}%` : ""}</td></tr>`;
     }).join("") + "</tbody>";
+
+  $("#tabla-cobros").innerHTML = datos.cobros.length ? `<thead><tr><th>Hora</th><th>Patente</th>
+    ${plata ? '<th class="n">Monto</th>' : ""}<th>Medio</th><th>Cobró</th><th>Cargado por</th></tr></thead><tbody>` +
+    datos.cobros.map((c) => `<tr><td>${hhmm(c.hora)}</td><td>${placa(c.patente)}</td>
+      ${plata ? `<td class="n">${pesos(c.monto)}</td>` : ""}<td>${esc(c.medio || "—")}</td>
+      <td>${esc(c.operador || "—")}</td><td>${esc(c.cargado_por || "—")}</td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="vacio">No hay cobros en este período.</td></tr></tbody>';
 
   document.querySelectorAll(".fotos img").forEach((img) => img.onclick = () => {
     $("#visor img").src = img.src; $("#visor").showModal();
@@ -298,7 +341,64 @@ async function camaras() {
 setInterval(camaras, 5000);
 setInterval(() => { if (enVivo && !rangoManual) cargar(); }, 15000);
 camaras();
-api("/api/yo").then((r) => r.json()).then((j) => { $("#usuario").textContent = j.usuario; });
+// --- Administración (solo dueño) ---
+async function enviar(url, metodo, cuerpo) {
+  const r = await api(url, { method: metodo, headers: { "Content-Type": "application/json" },
+                              body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail?.[0]?.msg || "Error"));
+  return j;
+}
+function avisar(sel, texto, ok) { $(sel).textContent = texto; $(sel).style.color = ok ? "var(--ok)" : "var(--alta)"; }
+
+async function cargarAdmin() {
+  const [usuarios, tokens] = await Promise.all([api("/api/usuarios").then((r) => r.json()),
+                                                api("/api/tokens").then((r) => r.json())]);
+  $("#tabla-usuarios").innerHTML = `<thead><tr><th>Usuario</th><th>Rol</th><th>Último ingreso</th><th></th></tr></thead><tbody>` +
+    usuarios.map((u) => `<tr><td>${esc(u.usuario)}</td>
+      <td><select data-u="${esc(u.usuario)}">${["dueno", "encargado"].map((r) =>
+        `<option value="${r}" ${u.rol === r ? "selected" : ""}>${r === "dueno" ? "Dueño" : "Encargado"}</option>`).join("")}</select></td>
+      <td>${u.ultimo_ingreso ? u.ultimo_ingreso.slice(0, 16).replace("T", " ") : "nunca"}</td>
+      <td>${u.usuario === yo.usuario ? "<span class='nota'>vos</span>" : `<button class="peligro" data-borrar="${esc(u.usuario)}">Borrar</button>`}</td></tr>`).join("") + "</tbody>";
+  $("#tabla-usuarios").querySelectorAll("select").forEach((s) => s.onchange = async () => {
+    try { await enviar(`/api/usuarios/${encodeURIComponent(s.dataset.u)}`, "PATCH", { rol: s.value }); avisar("#msg-usuario", `Rol de ${s.dataset.u} actualizado.`, true); }
+    catch (e) { avisar("#msg-usuario", e.message, false); }
+    cargarAdmin();
+  });
+  $("#tabla-usuarios").querySelectorAll("[data-borrar]").forEach((b) => b.onclick = async () => {
+    if (!confirm(`¿Borrar el usuario ${b.dataset.borrar}? Se cierra su sesión.`)) return;
+    try { await enviar(`/api/usuarios/${encodeURIComponent(b.dataset.borrar)}`, "DELETE"); avisar("#msg-usuario", "Usuario borrado.", true); }
+    catch (e) { avisar("#msg-usuario", e.message, false); }
+    cargarAdmin();
+  });
+  $("#tabla-tokens").innerHTML = tokens.length ? `<thead><tr><th>Nombre</th><th>Id</th><th>Creado</th><th></th></tr></thead><tbody>` +
+    tokens.map((t) => `<tr><td>${esc(t.nombre)}</td><td><code>${esc(t.id)}</code></td>
+      <td>${t.creado.slice(0, 16).replace("T", " ")}</td><td><button class="peligro" data-token="${esc(t.id)}">Revocar</button></td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="vacio">No hay tokens. La caja necesita uno para cargar cobros.</td></tr></tbody>';
+  $("#tabla-tokens").querySelectorAll("[data-token]").forEach((b) => b.onclick = async () => {
+    if (!confirm("¿Revocar este token? La caja que lo use deja de poder cargar cobros.")) return;
+    try { await enviar(`/api/tokens/${b.dataset.token}`, "DELETE"); avisar("#msg-token", "Token revocado.", true); }
+    catch (e) { avisar("#msg-token", e.message, false); }
+    cargarAdmin();
+  });
+}
+$("#form-usuario").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    const j = await enviar("/api/usuarios", "POST", { usuario: f.get("usuario"), clave: f.get("clave"), rol: f.get("rol") });
+    avisar("#msg-usuario", `Usuario ${j.usuario} creado.`, true); ev.target.reset();
+  } catch (e) { avisar("#msg-usuario", e.message, false); }
+  cargarAdmin();
+};
+$("#form-token").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const j = await enviar("/api/tokens", "POST", { nombre: new FormData(ev.target).get("nombre") });
+    $("#msg-token").innerHTML = `Copialo ahora, no se vuelve a mostrar: <span class="token">${esc(j.token)}</span>`;
+  } catch (e) { avisar("#msg-token", e.message, false); }
+  cargarAdmin();
+};
 $("#salir").onclick = async () => {
   await api("/api/logout", { method: "POST" });
   location.replace("/login");
@@ -315,7 +415,14 @@ $("#form-cobro").onsubmit = async (ev) => {
   $("#msg").style.color = r.ok ? "var(--ok)" : "var(--alta)";
   if (r.ok) cargar(rangoManual);
 };
-cargar();
+(async () => {
+  yo = await (await api("/api/yo")).json();
+  $("#usuario").textContent = `${yo.usuario} · ${yo.nombre_rol}`;
+  $("#admin").hidden = !puede("administrar");
+  if (puede("administrar")) cargarAdmin();
+  if (!puede("cargar_cobros")) $("#form-cobro").hidden = true;
+  cargar();
+})();
 </script>
 </body>
 </html>

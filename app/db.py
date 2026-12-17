@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS cobros (
     patente   TEXT NOT NULL,
     monto     INTEGER NOT NULL,
     medio     TEXT,                     -- efectivo, transferencia, etc.
-    operador  TEXT                      -- quién lo cargó
+    operador    TEXT,                   -- quién cobró, según la caja
+    cargado_por TEXT                    -- quién lo cargó en el sistema (usuario o token)
 );
 CREATE INDEX IF NOT EXISTS ix_cobros_hora ON cobros(hora);
 
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS camaras (
 CREATE TABLE IF NOT EXISTS usuarios (
     usuario        TEXT PRIMARY KEY,
     clave_hash     TEXT NOT NULL,       -- scrypt, con sal
+    rol            TEXT NOT NULL DEFAULT 'encargado',   -- 'dueno' o 'encargado'
     creado         TEXT NOT NULL,
     ultimo_ingreso TEXT
 );
@@ -90,7 +92,24 @@ def conectar(ruta: Path) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(ESQUEMA)
+    _migrar(con)
     return con
+
+
+def _columnas(con: sqlite3.Connection, tabla: str) -> set[str]:
+    return {r[1] for r in con.execute(f"PRAGMA table_info({tabla})")}
+
+
+def _migrar(con: sqlite3.Connection) -> None:
+    """Agrega columnas nuevas a bases creadas con una versión anterior."""
+    if "rol" not in _columnas(con, "usuarios"):
+        # Antes no había roles y todos veían todo: los usuarios existentes
+        # quedan como dueños para no quitarles acceso.
+        con.execute("ALTER TABLE usuarios ADD COLUMN rol TEXT NOT NULL DEFAULT 'encargado'")
+        con.execute("UPDATE usuarios SET rol = 'dueno'")
+    if "cargado_por" not in _columnas(con, "cobros"):
+        con.execute("ALTER TABLE cobros ADD COLUMN cargado_por TEXT")
+    con.commit()
 
 
 @contextmanager

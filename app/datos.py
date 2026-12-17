@@ -80,10 +80,12 @@ def rango_datos(con: sqlite3.Connection) -> tuple[str | None, str | None]:
 
 
 def registrar_cobro(con: sqlite3.Connection, hora: str, patente: str, monto: int,
-                    medio: str | None = None, operador: str | None = None) -> int:
+                    medio: str | None = None, operador: str | None = None,
+                    cargado_por: str | None = None) -> int:
     cur = con.execute(
-        "INSERT INTO cobros (hora, patente, monto, medio, operador) VALUES (?,?,?,?,?)",
-        (datetime.fromisoformat(hora).isoformat(), normalizar(patente), int(monto), medio, operador))
+        "INSERT INTO cobros (hora, patente, monto, medio, operador, cargado_por) VALUES (?,?,?,?,?,?)",
+        (datetime.fromisoformat(hora).isoformat(), normalizar(patente), int(monto), medio, operador,
+         cargado_por))
     return cur.lastrowid
 
 
@@ -93,7 +95,7 @@ def importar_cobros(con: sqlite3.Connection, archivo: Path) -> int:
     with open(archivo, newline="", encoding="utf-8") as f:
         for fila in csv.DictReader(f):
             registrar_cobro(con, fila["hora"], fila["patente"], int(fila["monto"]),
-                            fila.get("medio"), fila.get("operador"))
+                            fila.get("medio"), fila.get("operador"), f"importado:{archivo.name}")
             n += 1
     return n
 

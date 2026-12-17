@@ -67,8 +67,8 @@ pip install -r requirements.txt
 python -m app.cli demo
 ```
 
-Abrir <http://localhost:8000> y entrar con el usuario `demo` y la clave que se muestra
-en la terminal al final del proceso. Para fijar la clave, usar `GARAGE_DEMO_CLAVE`.
+Abrir <http://localhost:8000> y entrar con la clave que se muestra en la terminal al
+final del proceso: el usuario `demo` es dueño y el usuario `encargado`, encargado. Para fijar la clave, usar `GARAGE_DEMO_CLAVE`.
 La primera vez se descargan los modelos (unos 13 MB).
 Los porcentajes de confianza pueden variar un poco entre máquinas. Por eso alguna
 lectura que está justo en el límite puede aparecer o no como "lectura dudosa".
@@ -180,22 +180,48 @@ La tarifa y los umbrales están en [`app/config.py`](app/config.py).
 
 ## Acceso al panel
 
-El panel pide usuario y clave. Las alertas existen para no depender de quien cuida
-el garage, así que solo tienen que verlas el dueño y las personas de su confianza.
+El panel pide usuario y clave, y hay dos roles:
+
+| | Dueño | Encargado |
+|---|---|---|
+| Alertas, estadías, línea de tiempo, fotos y cámaras | ✓ | ✓ |
+| Montos: tarifas, lo cobrado, la plata en duda | ✓ | — |
+| Cargar cobros (quedan firmados con su usuario) | ✓ | ✓ |
+| Crear y borrar usuarios, cambiar roles, tokens de la caja | ✓ | — |
+
+El encargado opera el garage: ve que un auto salió sin pagar y puede ir a verificarlo,
+pero la conciliación de plata es para el dueño. Para cambiar lo que puede hacer cada
+rol, alcanza con tocar `PERMISOS` en [`app/auth.py`](app/auth.py). El control se hace
+en el servidor: al encargado la API ni siquiera le manda los montos.
+
+**Cada cobro guarda quién lo cargó**: el usuario del panel, `token:caja` si vino de la
+caja o el archivo si se importó. El dueño lo ve en la tabla "Cobros cargados".
+
+El dueño administra los usuarios desde el panel, o desde la terminal:
 
 ```bash
-python -m app.cli usuario crear dueno      # pide la clave (mínimo 10 caracteres)
-python -m app.cli usuario listar           # con la fecha del último ingreso
-python -m app.cli usuario borrar dueno
+python -m app.cli usuario crear ana                   # el primero es dueño; pide la clave
+python -m app.cli usuario crear pedro --rol encargado
+python -m app.cli usuario rol pedro --rol dueño
+python -m app.cli usuario listar                      # con rol y último ingreso
+python -m app.cli usuario borrar pedro
 ```
 
-Crear un usuario que ya existe le cambia la clave y cierra sus sesiones abiertas.
+- **Siempre queda al menos un dueño**: no se puede borrar ni pasar a encargado al único
+  que hay, y nadie puede borrarse a sí mismo desde el panel.
+- **Un cambio de rol vale enseguida**, sin que la persona tenga que volver a entrar.
+  Borrar un usuario cierra sus sesiones.
+- Crear un usuario que ya existe le cambia la clave y cierra sus sesiones abiertas.
+- Las bases creadas antes de los roles se actualizan solas: los usuarios que ya
+  existían quedan como dueños, porque antes veían todo.
 
 **La caja no usa usuario y clave**: carga cada cobro con un token que solo sirve para
-eso, sin acceso al panel ni a las fotos.
+eso, sin acceso al panel ni a las fotos. El dueño los crea y revoca desde el panel, o:
 
 ```bash
 python -m app.cli token crear caja         # se muestra una sola vez
+python -m app.cli token listar
+python -m app.cli token borrar <id>
 curl -X POST http://localhost:8000/api/cobros \
   -H "Authorization: Bearer gp_..." -H "Content-Type: application/json" \
   -d '{"hora": "2026-12-17T01:30:00", "patente": "AB123CD", "monto": 3000, "operador": "caja"}'
@@ -224,7 +250,8 @@ pip install -r requirements-dev.txt && pytest
 
 Cubren las reglas de formato, la votación, el agrupado de cuadros, cada tipo de alerta
 de la conciliación, la reconexión de las cámaras, los cortes en curso y el acceso al
-panel (login, bloqueo, sesiones vencidas, fotos y token de la caja).
+panel (login, bloqueo, sesiones vencidas, fotos, token de la caja, roles y migración
+de bases viejas).
 
 ## Limitaciones y próximos pasos
 
@@ -238,8 +265,8 @@ panel (login, bloqueo, sesiones vencidas, fotos y token de la caja).
   keyframes, resolución del substream).
 - **Las fotos tienen que guardarse fuera del garage** (en la nube) para que no se
   puedan borrar en el lugar.
-- **Todos los usuarios ven lo mismo.** No hay roles; si hiciera falta, el siguiente paso
-  sería separar "dueño" de "encargado".
+- **No hay historial de cambios de usuarios en el panel**: las altas, bajas y cambios
+  de rol quedan en el log del servidor, no en la base.
 - **El bloqueo por intentos se guarda en memoria**: se reinicia si se reinicia el
   servidor. Para un panel con pocos usuarios alcanza.
 - **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que

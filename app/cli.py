@@ -5,7 +5,7 @@
     python -m app.cli importar --cobros cobros.csv --abonados abonados.csv
     python -m app.cli reporte
     python -m app.cli vivo --entrada rtsp://... --salida rtsp://... --panel
-    python -m app.cli usuario crear NOMBRE      # pide la clave sin mostrarla
+    python -m app.cli usuario crear NOMBRE --rol encargado   # pide la clave sin mostrarla
     python -m app.cli token crear caja          # token para que la caja cargue cobros
     python -m app.cli demo          # genera el turno simulado, lo procesa y levanta el panel
 """
@@ -72,7 +72,8 @@ def _reporte(args) -> None:
     print(f"Vehículos: {s['vehiculos']} ({s['clientes']} clientes) | Esperado: {pesos(s['esperado'])} | "
           f"Cobrado: {pesos(s['cobrado'])} | En riesgo: {pesos(s['en_riesgo'])}\n")
     for a in r["alertas"]:
-        print(f"[{a['gravedad'].upper():5}] {a['hora'][11:16]} {a['patente'] or '':8} {a['detalle']}")
+        texto = f"{a['detalle']} {a['plata']}".strip()
+        print(f"[{a['gravedad'].upper():5}] {a['hora'][11:16]} {a['patente'] or '':8} {texto}")
 
 
 def _vivo(args) -> None:
@@ -110,23 +111,29 @@ def _usuario(args) -> None:
     from . import auth
 
     with sesion(CONFIG.db) as con:
-        if args.accion == "crear":
-            if not args.nombre:
-                raise SystemExit("Falta el nombre: usuario crear NOMBRE")
-            try:
-                auth.crear_usuario(con, args.nombre, _pedir_clave(args.clave_stdin))
-            except ValueError as e:
-                raise SystemExit(str(e))
-            print(f"Usuario '{args.nombre.lower()}' listo. Si ya existía, se cambió la clave y "
-                  "se cerraron sus sesiones.")
-        elif args.accion == "borrar":
-            if not args.nombre:
-                raise SystemExit("Falta el nombre: usuario borrar NOMBRE")
-            print("Borrado." if auth.borrar_usuario(con, args.nombre) else "No existe ese usuario.")
-        else:
-            for u in auth.listar_usuarios(con):
-                print(f"{u['usuario']:20} creado {u['creado'][:16]}  último ingreso "
-                      f"{(u['ultimo_ingreso'] or 'nunca')[:16]}")
+        try:
+            if args.accion == "crear":
+                if not args.nombre:
+                    raise SystemExit("Falta el nombre: usuario crear NOMBRE [--rol dueño|encargado]")
+                existia = auth.rol_de(con, args.nombre) is not None
+                rol = auth.crear_usuario(con, args.nombre, _pedir_clave(args.clave_stdin), args.rol)
+                accion = "Se cambió la clave y se cerraron sus sesiones" if existia else "Creado"
+                print(f"{accion}: '{args.nombre.lower()}' ({auth.NOMBRE_ROL[rol]}).")
+            elif args.accion == "rol":
+                if not (args.nombre and args.rol):
+                    raise SystemExit("Uso: usuario rol NOMBRE --rol dueño|encargado")
+                auth.cambiar_rol(con, args.nombre, args.rol)
+                print(f"'{args.nombre.lower()}' ahora es {auth.NOMBRE_ROL[auth.rol_de(con, args.nombre)]}.")
+            elif args.accion == "borrar":
+                if not args.nombre:
+                    raise SystemExit("Falta el nombre: usuario borrar NOMBRE")
+                print("Borrado." if auth.borrar_usuario(con, args.nombre) else "No existe ese usuario.")
+            else:
+                for u in auth.listar_usuarios(con):
+                    print(f"{u['usuario']:20} {auth.NOMBRE_ROL[u['rol']]:10} creado {u['creado'][:16]}  "
+                          f"último ingreso {(u['ultimo_ingreso'] or 'nunca')[:16]}")
+        except auth.ErrorUsuario as e:
+            raise SystemExit(str(e))
 
 
 def _token(args) -> None:
@@ -166,8 +173,11 @@ def _demo(args) -> None:
 
     clave = os.environ.get("GARAGE_DEMO_CLAVE") or secrets.token_urlsafe(9)
     with sesion(CONFIG.db) as con:
-        auth.crear_usuario(con, "demo", clave)
-    print(f"\nPara entrar al panel:  usuario demo  ·  clave {clave}")
+        auth.crear_usuario(con, "demo", clave, "dueno")
+        auth.crear_usuario(con, "encargado", clave, "encargado")
+    print(f"\nPara entrar al panel (clave {clave}):")
+    print("  usuario demo       → dueño: ve todo y administra usuarios")
+    print("  usuario encargado  → encargado: ve alertas y carga cobros, sin montos")
     if not args.sin_servidor:
         import uvicorn
         print(f"\n4/4 Panel en http://localhost:{args.puerto}")
@@ -205,8 +215,9 @@ def main() -> None:
     s.set_defaults(fn=_vivo)
 
     s = sub.add_parser("usuario", help="usuarios del panel")
-    s.add_argument("accion", choices=["crear", "listar", "borrar"])
+    s.add_argument("accion", choices=["crear", "listar", "rol", "borrar"])
     s.add_argument("nombre", nargs="?")
+    s.add_argument("--rol", help="dueño o encargado (al crear: el primero es dueño, los demás encargados)")
     s.add_argument("--clave-stdin", action="store_true", help="leer la clave de la entrada estándar")
     s.set_defaults(fn=_usuario)
 
