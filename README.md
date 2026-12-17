@@ -185,14 +185,17 @@ El panel pide usuario y clave, y hay dos roles:
 | | Dueño | Encargado |
 |---|---|---|
 | Alertas, estadías, línea de tiempo, fotos y cámaras | ✓ | ✓ |
-| Montos: tarifas, lo cobrado, la plata en duda | ✓ | — |
+| Montos: tarifas, lo cobrado, la plata en duda | ✓ | ✓ |
 | Cargar cobros (quedan firmados con su usuario) | ✓ | ✓ |
 | Crear y borrar usuarios, cambiar roles, tokens de la caja | ✓ | — |
 
-El encargado opera el garage: ve que un auto salió sin pagar y puede ir a verificarlo,
-pero la conciliación de plata es para el dueño. Para cambiar lo que puede hacer cada
-rol, alcanza con tocar `PERMISOS` en [`app/auth.py`](app/auth.py). El control se hace
-en el servidor: al encargado la API ni siquiera le manda los montos.
+La diferencia es quién administra los accesos: el encargado ve lo mismo que el dueño,
+pero no puede crear usuarios, cambiar roles ni manejar los tokens de la caja.
+
+Para cambiar lo que puede hacer cada rol, alcanza con tocar `PERMISOS` en
+[`app/auth.py`](app/auth.py). Por ejemplo, si se le saca `ver_plata` al encargado, deja
+de ver montos. Ese control se hace en el servidor: la API directamente no le manda las
+tarifas, lo cobrado ni los totales.
 
 **Cada cobro guarda quién lo cargó**: el usuario del panel, `token:caja` si vino de la
 caja o el archivo si se importó. El dueño lo ve en la tabla "Cobros cargados".

@@ -177,7 +177,7 @@ def _demo(args) -> None:
         auth.crear_usuario(con, "encargado", clave, "encargado")
     print(f"\nPara entrar al panel (clave {clave}):")
     print("  usuario demo       → dueño: ve todo y administra usuarios")
-    print("  usuario encargado  → encargado: ve alertas y carga cobros, sin montos")
+    print("  usuario encargado  → encargado: ve el panel y carga cobros, sin administrar usuarios")
     if not args.sin_servidor:
         import uvicorn
         print(f"\n4/4 Panel en http://localhost:{args.puerto}")

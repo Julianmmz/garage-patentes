@@ -49,7 +49,16 @@ def test_dueno_ve_la_plata(cfg):
     assert r["cobros"][0]["monto"] == 2500
 
 
-def test_encargado_ve_alertas_sin_montos(cfg):
+def test_encargado_ve_los_montos(cfg):
+    r = cliente_de("pedro").get(REPORTE).json()
+    assert r["resumen"]["en_riesgo"] == 4500
+    assert next(a for a in r["alertas"] if a["tipo"] == "salida_sin_cobro")["monto"] == 4500
+    assert r["cobros"][0]["monto"] == 2500
+
+
+def test_rol_sin_ver_plata_no_recibe_montos(cfg, monkeypatch):
+    """Si se le saca 'ver_plata' a un rol, la API deja de mandarle los montos."""
+    monkeypatch.setitem(auth.PERMISOS, "encargado", {"ver_panel", "cargar_cobros"})
     c = cliente_de("pedro")
     texto = c.get(REPORTE).text
     r = c.get(REPORTE).json()
@@ -65,7 +74,8 @@ def test_encargado_ve_alertas_sin_montos(cfg):
 def test_yo_informa_rol_y_permisos(cfg):
     yo = cliente_de("pedro").get("/api/yo").json()
     assert yo["rol"] == "encargado" and yo["nombre_rol"] == "encargado"
-    assert "administrar" not in yo["permisos"] and "cargar_cobros" in yo["permisos"]
+    assert "administrar" not in yo["permisos"]
+    assert {"cargar_cobros", "ver_plata"} <= set(yo["permisos"])
 
 
 @pytest.mark.parametrize("metodo,ruta,cuerpo", [

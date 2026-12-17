@@ -8,10 +8,12 @@
 - Después de varios intentos fallidos, ese usuario queda bloqueado unos minutos.
 
 Roles:
-- dueño: ve todo, incluida la plata, y administra usuarios y tokens.
-- encargado: opera el garage. Ve alertas, estadías, fotos y cámaras, y carga
-  cobros (quedan firmados con su usuario), pero no ve montos ni totales: la
-  conciliación de plata es para el dueño.
+- dueño: ve todo y administra usuarios y tokens.
+- encargado: ve todo el panel, montos incluidos, y carga cobros (quedan
+  firmados con su usuario), pero no administra usuarios ni tokens.
+
+Los montos dependen del permiso "ver_plata": si se lo saca de un rol, la API
+deja de mandarle tarifas, lo cobrado y los totales.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ NOMBRE_ROL = {"dueno": "dueño", "encargado": "encargado"}
 # Qué puede hacer cada rol. Para cambiar lo que ve el encargado, tocar acá.
 PERMISOS = {
     "dueno": {"ver_panel", "cargar_cobros", "ver_plata", "administrar"},
-    "encargado": {"ver_panel", "cargar_cobros"},
+    "encargado": {"ver_panel", "cargar_cobros", "ver_plata"},
 }
 
 
