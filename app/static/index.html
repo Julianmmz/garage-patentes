@@ -26,6 +26,9 @@
          color: #e7e9ee; display: inline-flex; align-items: center; gap: 6px; }
   .cam::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
   .cam.mal { background: #4a1f1f; color: #ffd9d6; }
+  .sesion { display: inline-flex; gap: 8px; align-items: center; margin-left: 8px;
+            padding-left: 14px; border-left: 1px solid #3a3f49; }
+  button.secundario { background: transparent; border: 1px solid #3a3f49; color: #e7e9ee; }
   button { font: inherit; border-radius: 6px; border: 0; padding: 7px 14px; cursor: pointer;
            background: var(--azul); color: #fff; font-weight: 600; }
   main { max-width: 1200px; margin: 0 auto; padding: 24px 28px 60px; }
@@ -117,6 +120,8 @@
     <label>Desde <input type="datetime-local" id="desde"></label>
     <label>Hasta <input type="datetime-local" id="hasta"></label>
     <button>Ver</button>
+    <span class="sesion"><span id="usuario"></span>
+      <button type="button" id="salir" class="secundario">Salir</button></span>
   </form>
 </header>
 <main>
@@ -164,6 +169,14 @@ const pesos = (n) => "$" + Math.round(n).toLocaleString("es-AR");
 const hhmm = (iso) => iso ? iso.slice(11, 16) : "—";
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 let datos = null;
+
+// Todos los pedidos pasan por acá: mandan el encabezado anti-CSRF y, si la
+// sesión venció, vuelven al login.
+async function api(url, opciones = {}) {
+  const r = await fetch(url, { ...opciones, headers: { "X-Garage": "1", ...(opciones.headers || {}) } });
+  if (r.status === 401) { location.replace("/login"); throw new Error("sesión vencida"); }
+  return r;
+}
 let rangoManual = "";  // vacío = período por defecto (en vivo se va actualizando)
 const ocultas = new Set(["info"]);
 
@@ -177,7 +190,7 @@ const fotos = (lista) => (lista || []).slice(0, 2)
   .map((f) => `<img src="/fotos/${encodeURIComponent(f)}" alt="Foto ${esc(f)}" loading="lazy">`).join("");
 
 async function cargar(params = "") {
-  const r = await fetch("/api/reporte" + params);
+  const r = await api("/api/reporte" + params);
   datos = await r.json();
   const p = datos.periodo;
   $("#periodo").textContent = `Período ${p.desde.slice(8,10)}/${p.desde.slice(5,7)} ${hhmm(p.desde)} → ` +
@@ -272,7 +285,7 @@ $("#rango").onsubmit = (ev) => {
 const ESTADO_CAM = { ok: ["en vivo", "#4cc38a"], sin_senal: ["sin señal", "#ff6b5e"], tapada: ["tapada", "#ff6b5e"] };
 let enVivo = false;
 async function camaras() {
-  const lista = await (await fetch("/api/camaras")).json();
+  const lista = await (await api("/api/camaras")).json();
   const activas = lista.filter((c) => c.activa);
   enVivo = activas.length > 0;
   $("#camaras").innerHTML = activas.map((c) => {
@@ -285,10 +298,15 @@ async function camaras() {
 setInterval(camaras, 5000);
 setInterval(() => { if (enVivo && !rangoManual) cargar(); }, 15000);
 camaras();
+api("/api/yo").then((r) => r.json()).then((j) => { $("#usuario").textContent = j.usuario; });
+$("#salir").onclick = async () => {
+  await api("/api/logout", { method: "POST" });
+  location.replace("/login");
+};
 $("#form-cobro").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  const r = await fetch("/api/cobros", {
+  const r = await api("/api/cobros", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ hora: f.get("hora"), patente: f.get("patente"), monto: +f.get("monto"), operador: f.get("operador") }),
   });

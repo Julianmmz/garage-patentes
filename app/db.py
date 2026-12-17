@@ -47,6 +47,29 @@ CREATE TABLE IF NOT EXISTS camaras (
     actualizado   TEXT NOT NULL
 );
 
+-- Personas que pueden entrar al panel.
+CREATE TABLE IF NOT EXISTS usuarios (
+    usuario        TEXT PRIMARY KEY,
+    clave_hash     TEXT NOT NULL,       -- scrypt, con sal
+    creado         TEXT NOT NULL,
+    ultimo_ingreso TEXT
+);
+
+-- Sesiones abiertas. Se guarda el hash del token, no el token.
+CREATE TABLE IF NOT EXISTS sesiones (
+    token_hash  TEXT PRIMARY KEY,
+    usuario     TEXT NOT NULL REFERENCES usuarios(usuario) ON DELETE CASCADE,
+    creada      TEXT NOT NULL,
+    expira      TEXT NOT NULL
+);
+
+-- Tokens para sistemas (la caja) que cargan cobros por la API.
+CREATE TABLE IF NOT EXISTS tokens_api (
+    token_hash  TEXT PRIMARY KEY,
+    nombre      TEXT NOT NULL,
+    creado      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS abonados (
     patente  TEXT PRIMARY KEY,
     nombre   TEXT,
@@ -60,9 +83,12 @@ def conectar(ruta: Path) -> sqlite3.Connection:
     ruta.parent.mkdir(parents=True, exist_ok=True)
     # Con cámaras en vivo escriben varios hilos y lee el panel: WAL permite
     # leer mientras se escribe, y el timeout espera en lugar de fallar.
-    con = sqlite3.connect(ruta, timeout=10)
+    # check_same_thread=False: FastAPI puede abrir la conexión en un hilo y usarla
+    # en otro durante el mismo pedido. Cada conexión la usa un solo pedido a la vez.
+    con = sqlite3.connect(ruta, timeout=10, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA foreign_keys=ON")
     con.executescript(ESQUEMA)
     return con
 

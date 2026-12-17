@@ -67,7 +67,9 @@ pip install -r requirements.txt
 python -m app.cli demo
 ```
 
-Abrir <http://localhost:8000>. La primera vez se descargan los modelos (unos 13 MB).
+Abrir <http://localhost:8000> y entrar con el usuario `demo` y la clave que se muestra
+en la terminal al final del proceso. Para fijar la clave, usar `GARAGE_DEMO_CLAVE`.
+La primera vez se descargan los modelos (unos 13 MB).
 Los porcentajes de confianza pueden variar un poco entre máquinas. Por eso alguna
 lectura que está justo en el límite puede aparecer o no como "lectura dudosa".
 
@@ -111,6 +113,7 @@ Casi todas las cámaras IP transmiten por RTSP. Para leerlas en vivo:
 ```bash
 export GARAGE_RTSP_ENTRADA='rtsp://usuario:clave@192.168.0.10:554/stream1'
 export GARAGE_RTSP_SALIDA='rtsp://usuario:clave@192.168.0.11:554/stream1'
+python -m app.cli usuario crear dueno    # la primera vez: pide una clave
 python -m app.cli vivo --panel
 ```
 
@@ -151,6 +154,7 @@ volver a lanzarlo se reconecta sola.
 Con Docker, la base y las fotos van en un volumen para que no se pierdan:
 
 ```bash
+docker run -it --rm -v garage-datos:/app/data garage-patentes python -m app.cli usuario crear dueno
 docker run -p 8000:8000 -v garage-datos:/app/data \
   -e GARAGE_RTSP_ENTRADA -e GARAGE_RTSP_SALIDA \
   garage-patentes python -m app.cli vivo --panel
@@ -172,8 +176,45 @@ python -m app.cli reporte           # en la terminal
 uvicorn app.api:app                 # panel web
 ```
 
-La caja también puede cargar cada cobro en el momento con `POST /api/cobros`.
 La tarifa y los umbrales están en [`app/config.py`](app/config.py).
+
+## Acceso al panel
+
+El panel pide usuario y clave. Las alertas existen para no depender de quien cuida
+el garage, así que solo tienen que verlas el dueño y las personas de su confianza.
+
+```bash
+python -m app.cli usuario crear dueno      # pide la clave (mínimo 10 caracteres)
+python -m app.cli usuario listar           # con la fecha del último ingreso
+python -m app.cli usuario borrar dueno
+```
+
+Crear un usuario que ya existe le cambia la clave y cierra sus sesiones abiertas.
+
+**La caja no usa usuario y clave**: carga cada cobro con un token que solo sirve para
+eso, sin acceso al panel ni a las fotos.
+
+```bash
+python -m app.cli token crear caja         # se muestra una sola vez
+curl -X POST http://localhost:8000/api/cobros \
+  -H "Authorization: Bearer gp_..." -H "Content-Type: application/json" \
+  -d '{"hora": "2026-12-17T01:30:00", "patente": "AB123CD", "monto": 3000, "operador": "caja"}'
+```
+
+Cómo está protegido:
+
+- **Claves con scrypt** y sal propia. En la base no quedan claves, sesiones ni tokens
+  en texto plano, solo sus hashes.
+- **Sesión en una cookie** `HttpOnly` y `SameSite=Strict`, que vence a las 12 horas.
+  Al salir, la sesión se borra también del servidor.
+- **Bloqueo por intentos**: después de 5 claves incorrectas, ese usuario queda
+  bloqueado 5 minutos. El mensaje de error es el mismo si el usuario no existe.
+- **Las fotos también piden sesión**, y no se puede pedir un archivo fuera de su carpeta.
+- **Protección contra CSRF**: los pedidos que cambian algo tienen que traer un
+  encabezado propio, que un formulario de otro sitio no puede agregar.
+
+**Para usarlo fuera de la red local, servilo por HTTPS** (por ejemplo, detrás de Caddy
+o nginx) y poné `GARAGE_COOKIE_SEGURA=1`, para que la cookie no viaje sin cifrar.
 
 ## Tests
 
@@ -182,7 +223,8 @@ pip install -r requirements-dev.txt && pytest
 ```
 
 Cubren las reglas de formato, la votación, el agrupado de cuadros, cada tipo de alerta
-de la conciliación, la reconexión de las cámaras y los cortes en curso.
+de la conciliación, la reconexión de las cámaras, los cortes en curso y el acceso al
+panel (login, bloqueo, sesiones vencidas, fotos y token de la caja).
 
 ## Limitaciones y próximos pasos
 
@@ -196,9 +238,12 @@ de la conciliación, la reconexión de las cámaras y los cortes en curso.
   keyframes, resolución del substream).
 - **Las fotos tienen que guardarse fuera del garage** (en la nube) para que no se
   puedan borrar en el lugar.
+- **Todos los usuarios ven lo mismo.** No hay roles; si hiciera falta, el siguiente paso
+  sería separar "dueño" de "encargado".
+- **El bloqueo por intentos se guarda en memoria**: se reinicia si se reinicia el
+  servidor. Para un panel con pocos usuarios alcanza.
 - **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que
-  avise que hay cámaras, una política de cuánto tiempo se guardan las fotos y acceso
-  restringido al panel, que hoy no tiene login.
+  avise que hay cámaras y una política de cuánto tiempo se guardan las fotos.
 
 ## Créditos
 

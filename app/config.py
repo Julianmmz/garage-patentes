@@ -13,6 +13,8 @@ def _env(nombre: str, defecto):
     valor = os.environ.get(nombre)
     if valor is None:
         return defecto
+    if isinstance(defecto, bool):
+        return valor.strip().lower() in ("1", "true", "si", "sí", "yes")
     return type(defecto)(valor)
 
 
@@ -61,6 +63,11 @@ class Config:
     rtsp_salida: str = _env("GARAGE_RTSP_SALIDA", "")
     segundos_entre_cuadros: float = 0.5  # cada cuánto se analiza un cuadro
     segundos_sin_senal_vivo: float = 60   # sin cuadros nuevos por más de esto = corte
+
+    # Panel
+    horas_sesion: float = 12          # después hay que volver a entrar
+    # Poner en 1 cuando el panel se sirve por HTTPS: la cookie no viaja por HTTP.
+    cookie_segura: bool = _env("GARAGE_COOKIE_SEGURA", False)
 
     tarifa: Tarifa = field(default_factory=Tarifa)
 

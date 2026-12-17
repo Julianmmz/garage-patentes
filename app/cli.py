@@ -5,13 +5,19 @@
     python -m app.cli importar --cobros cobros.csv --abonados abonados.csv
     python -m app.cli reporte
     python -m app.cli vivo --entrada rtsp://... --salida rtsp://... --panel
+    python -m app.cli usuario crear NOMBRE      # pide la clave sin mostrarla
+    python -m app.cli token crear caja          # token para que la caja cargue cobros
     python -m app.cli demo          # genera el turno simulado, lo procesa y levanta el panel
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
+import secrets
 import shutil
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -91,6 +97,56 @@ def _vivo(args) -> None:
     correr(urls, duracion=args.duracion)
 
 
+def _pedir_clave(stdin: bool) -> str:
+    if stdin:  # para scripts: echo "clave" | python -m app.cli usuario crear x --clave-stdin
+        return sys.stdin.readline().rstrip("\n")
+    clave = getpass.getpass("Clave: ")
+    if clave != getpass.getpass("Repetir clave: "):
+        raise SystemExit("Las claves no coinciden.")
+    return clave
+
+
+def _usuario(args) -> None:
+    from . import auth
+
+    with sesion(CONFIG.db) as con:
+        if args.accion == "crear":
+            if not args.nombre:
+                raise SystemExit("Falta el nombre: usuario crear NOMBRE")
+            try:
+                auth.crear_usuario(con, args.nombre, _pedir_clave(args.clave_stdin))
+            except ValueError as e:
+                raise SystemExit(str(e))
+            print(f"Usuario '{args.nombre.lower()}' listo. Si ya existía, se cambió la clave y "
+                  "se cerraron sus sesiones.")
+        elif args.accion == "borrar":
+            if not args.nombre:
+                raise SystemExit("Falta el nombre: usuario borrar NOMBRE")
+            print("Borrado." if auth.borrar_usuario(con, args.nombre) else "No existe ese usuario.")
+        else:
+            for u in auth.listar_usuarios(con):
+                print(f"{u['usuario']:20} creado {u['creado'][:16]}  último ingreso "
+                      f"{(u['ultimo_ingreso'] or 'nunca')[:16]}")
+
+
+def _token(args) -> None:
+    from . import auth
+
+    with sesion(CONFIG.db) as con:
+        if args.accion == "crear":
+            token = auth.crear_token(con, args.nombre or "caja")
+            print("Token creado. Guardalo ahora: no se vuelve a mostrar.\n")
+            print(f"  {token}\n")
+            print("Uso: Authorization: Bearer <token> en POST /api/cobros")
+        elif args.accion == "borrar":
+            if not args.nombre:
+                raise SystemExit("Indicá el id que muestra 'token listar'.")
+            print("Borrado." if auth.borrar_token(con, args.nombre) else "No existe ese token.")
+        else:
+            for t in auth.listar_tokens(con):
+                print(f"{t['id']}  {t['nombre']:20} creado {t['creado'][:16]}")
+
+
 def _demo(args) -> None:
     from demo.generar_demo import generar
 
@@ -104,6 +160,14 @@ def _demo(args) -> None:
     _procesar(argparse.Namespace(video=None, carpeta=str(datos / "cuadros"), camara=None, inicio=None))
     _importar(argparse.Namespace(cobros=str(datos / "cobros.csv"), abonados=str(datos / "abonados.csv")))
     _reporte(argparse.Namespace(desde=None, hasta=None))
+    # Usuario para entrar al panel del demo. La clave se puede fijar con
+    # GARAGE_DEMO_CLAVE; si no, se genera una al azar.
+    from . import auth
+
+    clave = os.environ.get("GARAGE_DEMO_CLAVE") or secrets.token_urlsafe(9)
+    with sesion(CONFIG.db) as con:
+        auth.crear_usuario(con, "demo", clave)
+    print(f"\nPara entrar al panel:  usuario demo  ·  clave {clave}")
     if not args.sin_servidor:
         import uvicorn
         print(f"\n4/4 Panel en http://localhost:{args.puerto}")
@@ -139,6 +203,17 @@ def main() -> None:
     s.add_argument("--puerto", type=int, default=8000)
     s.add_argument("--duracion", type=float, help="segundos (para pruebas); sin esto, hasta Ctrl+C")
     s.set_defaults(fn=_vivo)
+
+    s = sub.add_parser("usuario", help="usuarios del panel")
+    s.add_argument("accion", choices=["crear", "listar", "borrar"])
+    s.add_argument("nombre", nargs="?")
+    s.add_argument("--clave-stdin", action="store_true", help="leer la clave de la entrada estándar")
+    s.set_defaults(fn=_usuario)
+
+    s = sub.add_parser("token", help="tokens de API para la caja")
+    s.add_argument("accion", choices=["crear", "listar", "borrar"])
+    s.add_argument("nombre", nargs="?", help="al crear: un nombre (p. ej. caja); al borrar: el id")
+    s.set_defaults(fn=_token)
 
     s = sub.add_parser("demo", help="turno simulado de punta a punta")
     s.add_argument("--puerto", type=int, default=8000)
