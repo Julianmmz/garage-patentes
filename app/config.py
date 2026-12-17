@@ -1,0 +1,61 @@
+"""Parámetros del sistema. Se pueden pisar con variables de entorno."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+
+
+def _env(nombre: str, defecto):
+    valor = os.environ.get(nombre)
+    if valor is None:
+        return defecto
+    return type(defecto)(valor)
+
+
+@dataclass(frozen=True)
+class Tarifa:
+    """Primera hora completa, después por fracción, con un tope por estadía."""
+    precio_hora: int = 3000
+    fraccion_min: int = 30
+    tolerancia_min: int = 10   # minutos gratis antes de cobrar
+    tope: int = 18000          # estadía máxima (p. ej. toda la noche)
+
+    def calcular(self, minutos: float) -> int:
+        if minutos <= self.tolerancia_min:
+            return 0
+        if minutos <= 60:
+            return self.precio_hora
+        extra = minutos - 60
+        fracciones = -(-extra // self.fraccion_min)  # redondeo hacia arriba
+        precio_fraccion = self.precio_hora * self.fraccion_min / 60
+        return int(min(self.tope, self.precio_hora + fracciones * precio_fraccion))
+
+
+@dataclass(frozen=True)
+class Config:
+    db: Path = field(default_factory=lambda: Path(_env("GARAGE_DB", str(RAIZ / "data" / "garage.db"))))
+    fotos: Path = field(default_factory=lambda: Path(_env("GARAGE_FOTOS", str(RAIZ / "data" / "fotos"))))
+    modelo_detector: str = _env("GARAGE_DETECTOR", "yolo-v9-t-384-license-plate-end2end")
+    modelo_ocr: str = _env("GARAGE_OCR", "cct-s-v2-global-model")
+
+    # Lectura
+    confianza_minima: float = 0.6     # por debajo, la pasada se marca "dudosa"
+    segundos_entre_pasadas: float = 4  # más de esto sin ver patente = otro auto
+
+    # Conciliación
+    minutos_gracia_cobro: int = 15     # el cobro puede cargarse un rato después de la salida
+    diferencia_tolerada: int = 500     # pesos de diferencia que no generan alerta
+
+    # Cámaras
+    minutos_sin_senal: int = 20        # sin cuadros por más de esto = corte
+    brillo_minimo: float = 18          # cuadro más oscuro que esto = tapada
+    contraste_minimo: float = 6
+
+    tarifa: Tarifa = field(default_factory=Tarifa)
+
+
+CONFIG = Config()

@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control de patentes · Garage</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #16181d; --muted: #646b78; --line: #e3e6eb;
+    --alta: #c62828; --media: #b26a00; --baja: #44617a; --info: #7b8494; --ok: #2e7d4f;
+    --azul: #003399; --radio: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { background: var(--ink); color: #fff; padding: 18px 28px; display: flex;
+           flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+  header h1 { margin: 0; font-size: 19px; font-weight: 650; }
+  header p { margin: 2px 0 0; color: #b9bfca; font-size: 13px; }
+  header form { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #b9bfca; }
+  header input { background: #2a2e36; color: #fff; border: 1px solid #3a3f49; border-radius: 6px;
+                 padding: 6px 8px; font: inherit; color-scheme: dark; }
+  button { font: inherit; border-radius: 6px; border: 0; padding: 7px 14px; cursor: pointer;
+           background: var(--azul); color: #fff; font-weight: 600; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 28px 60px; }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+       margin: 32px 0 12px; font-weight: 650; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radio); padding: 14px 16px; }
+  .kpi .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--muted); font-size: 13px; }
+  .kpi.riesgo .v { color: var(--alta); }
+  .alertas { display: grid; gap: 10px; }
+  .alerta { background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--c);
+            border-radius: var(--radio); padding: 12px 16px; display: grid;
+            grid-template-columns: 1fr auto; gap: 6px 16px; align-items: start; }
+  .alerta .top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
+         color: var(--c); border: 1px solid var(--c); border-radius: 4px; padding: 1px 6px; }
+  .hora { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
+  .tipo { font-weight: 650; }
+  .detalle { grid-column: 1; color: #2c313a; }
+  .monto { font-weight: 700; color: var(--alta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fotos { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; }
+  .fotos img { height: 64px; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; }
+  .placa { display: inline-flex; flex-direction: column; border: 2px solid #111; border-radius: 4px;
+           background: #fff; font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-weight: 700;
+           line-height: 1; overflow: hidden; min-width: 86px; text-align: center; }
+  .placa::before { content: "ARGENTINA"; background: var(--azul); color: #fff; font: 600 7px/1 system-ui;
+                   letter-spacing: .1em; padding: 2px 0; }
+  .placa span { padding: 3px 6px; font-size: 14px; letter-spacing: .04em; }
+  .placa.vieja { background: #111; color: #fff; }
+  .placa.vieja::before { background: #111; }
+  .placa.nn { opacity: .5; }
+  .filtros { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .filtros label { font-size: 13px; background: var(--panel); border: 1px solid var(--line);
+                   border-radius: 20px; padding: 3px 10px; cursor: pointer; user-select: none; }
+  .filtros input { margin-right: 4px; }
+  /* Línea de tiempo */
+  .tl { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radio); padding: 14px 16px; overflow-x: auto; }
+  .tl-grid { position: relative; min-width: 720px; }
+  .tl-row { display: grid; grid-template-columns: 110px 1fr; align-items: center; height: 26px; }
+  .tl-row .placa { min-width: 0; border-width: 1px; }
+  .tl-row .placa::before { display: none; }
+  .tl-row .placa span { font-size: 12px; padding: 2px 5px; }
+  .tl-pista { position: relative; height: 100%; }
+  .tl-barra { position: absolute; top: 5px; height: 16px; border-radius: 4px; background: var(--c); opacity: .9; }
+  .tl-barra.abierta { background: repeating-linear-gradient(45deg, var(--c), var(--c) 6px, transparent 6px, transparent 10px);
+                      border: 1px solid var(--c); }
+  .tl-eje { display: grid; grid-template-columns: 110px 1fr; font-size: 11px; color: var(--muted); height: 18px; }
+  .tl-eje div:last-child { position: relative; }
+  .tl-eje span { position: absolute; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+  .tl-corte { position: absolute; top: 0; bottom: 0; background: rgba(198, 40, 40, .12);
+              border-left: 1px dashed var(--alta); border-right: 1px dashed var(--alta); pointer-events: none; }
+  .tl-corte b { position: absolute; bottom: 2px; left: 4px; background: #fff; padding: 0 3px; font-size: 10px; color: var(--alta); white-space: nowrap; }
+  .leyenda { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .leyenda i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; background: var(--c); margin-right: 5px; }
+  /* Tabla */
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line);
+          border-radius: var(--radio); overflow: hidden; font-size: 14px; }
+  th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .estado { font-size: 12px; font-weight: 650; color: var(--c); }
+  .nota { font-size: 12px; color: var(--muted); }
+  /* Cobro manual */
+  .cobro { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radio); padding: 14px 16px;
+           display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+  .cobro label { display: grid; font-size: 12px; color: var(--muted); gap: 3px; }
+  .cobro input { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  #msg { font-size: 13px; }
+  dialog { border: 0; border-radius: 12px; padding: 0; max-width: 92vw; }
+  dialog img { display: block; max-width: 92vw; max-height: 85vh; }
+  dialog::backdrop { background: rgba(0,0,0,.7); }
+  .vacio { color: var(--muted); padding: 20px; text-align: center; background: var(--panel);
+           border: 1px dashed var(--line); border-radius: var(--radio); }
+  @media (max-width: 640px) {
+    .alerta { grid-template-columns: 1fr; }
+    .fotos { grid-column: 1; grid-row: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Control de patentes · Garage</h1>
+    <p id="periodo">Cargando…</p>
+  </div>
+  <form id="rango">
+    <label>Desde <input type="datetime-local" id="desde"></label>
+    <label>Hasta <input type="datetime-local" id="hasta"></label>
+    <button>Ver</button>
+  </form>
+</header>
+<main>
+  <div class="kpis" id="kpis"></div>
+
+  <h2>Alertas para revisar</h2>
+  <div class="filtros" id="filtros"></div>
+  <div class="alertas" id="alertas"></div>
+
+  <h2>Línea de tiempo del turno</h2>
+  <div class="tl"><div class="tl-grid" id="tl"></div>
+    <div class="leyenda" id="leyenda"></div></div>
+
+  <h2>Estadías</h2>
+  <div style="overflow-x:auto"><table id="tabla"></table></div>
+
+  <h2>Registrar un cobro (lo que haría la caja)</h2>
+  <form class="cobro" id="form-cobro">
+    <label>Hora <input type="datetime-local" name="hora" required></label>
+    <label>Patente <input name="patente" placeholder="AB123CD" required size="9"></label>
+    <label>Monto <input name="monto" type="number" min="0" step="100" required></label>
+    <label>Operador <input name="operador" value="sereno_noche"></label>
+    <button>Cargar</button>
+    <span id="msg"></span>
+  </form>
+</main>
+<dialog id="visor" onclick="this.close()"><img alt=""></dialog>
+
+<script>
+const COLOR = { alta: "var(--alta)", media: "var(--media)", baja: "var(--baja)", info: "var(--info)" };
+const ESTADO = {
+  ok: ["Cobrado OK", "var(--ok)"], sin_cobro: ["Sin cobro", "var(--alta)"],
+  cobro_menor: ["Cobro menor", "var(--alta)"], revisar: ["Revisar", "var(--media)"],
+  adentro: ["Sigue adentro", "var(--info)"],
+};
+const TIPOS = {
+  salida_sin_cobro: "Salió sin cobro", cobro_menor: "Se cobró de menos",
+  sin_salida_con_corte: "Sin salida y cámara cortada", corte_camara: "Corte de cámara",
+  salida_sin_entrada: "Salida sin entrada", lectura_dudosa: "Lectura dudosa",
+  abonado_vencido: "Abono vencido", cobro_sin_vehiculo: "Cobro sin vehículo",
+  sigue_adentro: "Sigue adentro",
+};
+const $ = (s) => document.querySelector(s);
+const pesos = (n) => "$" + Math.round(n).toLocaleString("es-AR");
+const hhmm = (iso) => iso ? iso.slice(11, 16) : "—";
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let datos = null;
+const ocultas = new Set(["info"]);
+
+function placa(p) {
+  if (!p) return '<span class="placa nn"><span>— — —</span></span>';
+  const merco = /^[A-Z]{2}\d{3}[A-Z]{2}$/.test(p), vieja = /^[A-Z]{3}\d{3}$/.test(p);
+  const txt = merco ? `${p.slice(0,2)} ${p.slice(2,5)} ${p.slice(5)}` : vieja ? `${p.slice(0,3)} ${p.slice(3)}` : p;
+  return `<span class="placa ${vieja ? "vieja" : ""}"><span>${esc(txt)}</span></span>`;
+}
+const fotos = (lista) => (lista || []).slice(0, 2)
+  .map((f) => `<img src="/fotos/${encodeURIComponent(f)}" alt="Foto ${esc(f)}" loading="lazy">`).join("");
+
+async function cargar(params = "") {
+  const r = await fetch("/api/reporte" + params);
+  datos = await r.json();
+  const p = datos.periodo;
+  $("#periodo").textContent = `Período ${p.desde.slice(8,10)}/${p.desde.slice(5,7)} ${hhmm(p.desde)} → ` +
+    `${p.hasta.slice(8,10)}/${p.hasta.slice(5,7)} ${hhmm(p.hasta)}`;
+  $("#desde").value = p.desde.slice(0, 16);
+  $("#hasta").value = p.hasta.slice(0, 16);
+  pintar();
+}
+
+function pintar() {
+  const s = datos.resumen;
+  $("#kpis").innerHTML = [
+    [s.vehiculos, `Vehículos (${s.clientes} clientes)`],
+    [pesos(s.esperado), "A cobrar según cámaras"],
+    [pesos(s.cobrado), "Cargado en caja"],
+    [pesos(s.en_riesgo), "Plata en duda", "riesgo"],
+    [s.alertas_altas, "Alertas importantes", s.alertas_altas ? "riesgo" : ""],
+  ].map(([v, l, c]) => `<div class="kpi ${c || ""}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+
+  const cuenta = {};
+  datos.alertas.forEach((a) => cuenta[a.gravedad] = (cuenta[a.gravedad] || 0) + 1);
+  $("#filtros").innerHTML = ["alta", "media", "baja", "info"].map((g) =>
+    `<label style="--c:${COLOR[g]}"><input type="checkbox" data-g="${g}" ${ocultas.has(g) ? "" : "checked"}>` +
+    `${g[0].toUpperCase() + g.slice(1)} (${cuenta[g] || 0})</label>`).join("");
+  $("#filtros").querySelectorAll("input").forEach((i) => i.onchange = () => {
+    i.checked ? ocultas.delete(i.dataset.g) : ocultas.add(i.dataset.g); pintar();
+  });
+
+  const visibles = datos.alertas.filter((a) => !ocultas.has(a.gravedad));
+  $("#alertas").innerHTML = visibles.length ? visibles.map((a) => `
+    <article class="alerta" style="--c:${COLOR[a.gravedad]}">
+      <div class="top">
+        <span class="tag">${a.gravedad}</span>
+        <span class="hora">${hhmm(a.hora)}</span>
+        ${a.patente ? placa(a.patente) : ""}
+        <span class="tipo">${TIPOS[a.tipo] || a.tipo}</span>
+        ${a.monto > 0 ? `<span class="monto">${pesos(a.monto)}</span>` : ""}
+      </div>
+      <div class="fotos">${fotos(a.fotos)}</div>
+      <div class="detalle">${esc(a.detalle)}</div>
+    </article>`).join("") : '<div class="vacio">Sin alertas en este filtro.</div>';
+
+  pintarLinea();
+
+  $("#tabla").innerHTML = `<thead><tr><th>Patente</th><th>Entrada</th><th>Salida</th><th>Tipo</th>
+    <th class="n">Tarifa</th><th class="n">Cobrado</th><th>Estado</th><th>Notas</th></tr></thead><tbody>` +
+    datos.estadias.map((e) => {
+      const [t, c] = ESTADO[e.estado] || [e.estado, "var(--info)"];
+      return `<tr><td>${placa(e.patente)}</td><td>${hhmm(e.entrada)}</td><td>${hhmm(e.salida)}</td>
+        <td>${e.categoria}</td><td class="n">${e.categoria === "cliente" && e.salida && e.entrada ? pesos(e.esperado) : "—"}</td>
+        <td class="n">${e.cobrado ? pesos(e.cobrado) : "—"}</td>
+        <td><span class="estado" style="--c:${c}">${t}</span></td>
+        <td class="nota">${e.notas.map(esc).join("<br>")}${e.confianza < 0.6 ? `<br>Confianza de lectura: ${Math.round(e.confianza * 100)}%` : ""}</td></tr>`;
+    }).join("") + "</tbody>";
+
+  document.querySelectorAll(".fotos img").forEach((img) => img.onclick = () => {
+    $("#visor img").src = img.src; $("#visor").showModal();
+  });
+}
+
+function pintarLinea() {
+  const t0 = new Date(datos.periodo.desde), t1 = new Date(datos.periodo.hasta);
+  const pct = (iso) => Math.max(0, Math.min(100, (new Date(iso) - t0) / (t1 - t0) * 100));
+  let html = '<div class="tl-eje"><div></div><div>';
+  for (let t = new Date(t0); t <= t1; t.setHours(t.getHours() + 2)) {
+    html += `<span style="left:${pct(t)}%">${String(t.getHours()).padStart(2, "0")}:00</span>`;
+  }
+  html += "</div></div>";
+  const cortes = datos.cortes.map((c) => `<div class="tl-corte" style="left:${pct(c.desde)}%;width:${pct(c.hasta) - pct(c.desde)}%">` +
+    `<b>cámara ${esc(c.camara)} ${c.tipo === "tapada" ? "tapada" : "sin señal"}</b></div>`).join("");
+  html += `<div style="position:relative">` + datos.estadias.map((e) => {
+    const [, c] = ESTADO[e.estado] || ["", "var(--info)"];
+    const ini = pct(e.entrada || datos.periodo.desde), fin = pct(e.salida || datos.periodo.hasta);
+    const abierta = !e.entrada || !e.salida;
+    return `<div class="tl-row"><div>${placa(e.patente)}</div><div class="tl-pista">
+      <div class="tl-barra ${abierta ? "abierta" : ""}" style="--c:${c};left:${ini}%;width:${Math.max(fin - ini, 0.6)}%"
+        title="${e.patente}: ${hhmm(e.entrada)} → ${hhmm(e.salida)}"></div></div></div>`;
+  }).join("") + `<div style="position:absolute;top:0;bottom:0;left:110px;right:0">${cortes}</div></div>`;
+  $("#tl").innerHTML = html;
+  $("#leyenda").innerHTML = Object.values(ESTADO).filter((v, i, a) => a.findIndex((x) => x[0] === v[0]) === i)
+    .map(([t, c]) => `<span><i style="--c:${c}"></i>${t}</span>`).join("") +
+    '<span>Rayado: sin entrada o sin salida registrada</span>';
+}
+
+$("#rango").onsubmit = (ev) => {
+  ev.preventDefault();
+  cargar(`?desde=${$("#desde").value}&hasta=${$("#hasta").value}`);
+};
+$("#form-cobro").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const r = await fetch("/api/cobros", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hora: f.get("hora"), patente: f.get("patente"), monto: +f.get("monto"), operador: f.get("operador") }),
+  });
+  const j = await r.json();
+  $("#msg").textContent = r.ok ? `Cobro cargado para ${j.patente}.` : (j.detail?.[0]?.msg || j.detail || "Error");
+  $("#msg").style.color = r.ok ? "var(--ok)" : "var(--alta)";
+  if (r.ok) cargar(`?desde=${$("#desde").value}&hasta=${$("#hasta").value}`);
+};
+cargar();
+</script>
+</body>
+</html>

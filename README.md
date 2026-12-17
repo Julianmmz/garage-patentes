@@ -1,1 +1,152 @@
-# garage-patentes
+# Control de patentes para un garage
+
+Un sistema que lee las patentes de los autos que entran y salen de un garage y
+**cruza cada estadía con lo que se cargó en la caja**. Al final del turno muestra
+qué autos salieron sin pagar, a cuáles se les cobró de menos y en qué momentos
+la cámara estuvo tapada, siempre con la foto que lo respalda.
+
+La idea es que el dueño no dependa solo de lo que anota el sereno: las cámaras
+llevan una cuenta independiente y el sistema marca dónde no coincide con la caja.
+
+![Panel del turno](docs/panel.png)
+
+## Cómo funciona
+
+```
+cámara entrada ─┐                                      ┌─ cobros (caja / CSV / API)
+                ├─► detector YOLOv9 ─► OCR ─► votación ─► pasadas ─┐
+cámara salida ──┘   (dónde está la patente)  (entre cuadros)       ├─► conciliación ─► panel + alertas
+                                                                    │
+                         salud de la cámara (cortes, tapada) ───────┘─ abonados
+```
+
+1. **Detección**: [`open-image-models`](https://github.com/ankandrew/open-image-models)
+   (YOLOv9 en ONNX) encuentra la patente en el cuadro.
+2. **Lectura**: [`fast-plate-ocr`](https://github.com/ankandrew/fast-plate-ocr) lee los
+   caracteres y devuelve una confianza por carácter. Los dos modelos corren en CPU.
+3. **Reglas argentinas**: cada posición del formato es solo letra o solo número
+   (`ABC123` viejo, `AB123CD` Mercosur), así que un `0` donde va una letra se corrige a `O`.
+   Ver [`app/patentes.py`](app/patentes.py).
+4. **Votación entre cuadros**: la cámara ve el mismo auto en varios cuadros. Se vota
+   carácter por carácter, pesado por la confianza, y un error suelto en un cuadro borroso
+   se cancela. Ver [`app/pasadas.py`](app/pasadas.py).
+5. **Salud de la cámara**: un cuadro casi negro o sin contraste cuenta como cámara
+   tapada, y un hueco sin imágenes como corte de señal. La cámara manda una foto de
+   control cada 10 minutos para que el hueco se note.
+6. **Conciliación**: arma las estadías (entrada + salida), calcula la tarifa y la compara
+   con los cobros. Ver [`app/conciliacion.py`](app/conciliacion.py).
+
+### Alertas
+
+| Alerta | Gravedad | Qué significa |
+|---|---|---|
+| Salió sin cobro | alta | Un cliente salió y no hay ningún cobro cargado para su patente |
+| Se cobró de menos | alta | El cobro es menor que la tarifa por el tiempo que estuvo |
+| Sin salida y cámara cortada | alta | Entró, no hay salida, y la cámara de salida estuvo tapada en el medio |
+| Corte de cámara | alta | Cámara tapada, a oscuras o sin mandar imágenes |
+| Abono vencido | media | Un abonado con el abono vencido se cobra como cliente |
+| Lectura dudosa | media | La confianza del OCR es baja: hay que mirar la foto |
+| Salida sin entrada | media | Pudo entrar antes del período, o la cámara de entrada no lo leyó |
+| Cobro sin vehículo | baja | Hay un cobro que no coincide con ningún auto (¿patente mal tipeada?) |
+
+Para no generar falsas alarmas por errores de lectura o de tipeo, dos patentes que
+difieren en un carácter parecido (`O`/`D`, `G`/`C`, `8`/`B`...) se consideran el mismo
+auto, y se deja una nota para revisar.
+
+**El sistema no acusa a nadie por su cuenta.** El OCR se equivoca, sobre todo de
+noche. Cada alerta muestra la foto y el recorte de la patente para que una persona
+confirme antes de sacar conclusiones.
+
+## Probarlo
+
+Con Python 3.11 o más nuevo:
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m app.cli demo
+```
+
+Abrir <http://localhost:8000>. La primera vez se descargan los modelos (unos 13 MB).
+
+Con Docker:
+
+```bash
+docker build -t garage-patentes . && docker run -p 8000:8000 garage-patentes
+```
+
+### El turno simulado
+
+No hay videos públicos de un garage argentino, así que el demo
+([`demo/generar_demo.py`](demo/generar_demo.py)) genera un turno de noche de 20:00 a
+08:00. Toma una foto real de un auto, le tapa la patente original y le pega una patente
+argentina dibujada, con ruido, desenfoque y poca luz distintos en cada cuadro. Las
+imágenes generadas pasan por los modelos reales de detección y OCR. Lo único inventado
+es el escenario.
+
+| Patente | Entra | Sale | Caso |
+|---|---|---|---|
+| JKL983 | — | 20:05 | Entró antes del turno. El OCR la lee mal de noche (TKL983) y queda para revisar |
+| AA555ZZ | 20:01 | 07:58 | Vehículo del garage |
+| AF482KJ | 20:12 | 22:47 | Cobro correcto |
+| HGT872 | 20:30 | 06:55 | Abonado mensual |
+| AE905BS | 21:05 | 21:58 | Cobro correcto |
+| **KPQ318** | 21:40 | 23:15 | **Sale sin cobro** |
+| **AD771PR** | 22:20 | 03:02 | **Se cobró de menos** (4 h 42 min, se cargó 1 h) |
+| OIL150 | 23:05 | 00:20 | Lectura difícil: la entrada se lee DIL150 y se empareja igual |
+| AC310TG | 23:50 | 01:10 | Error de tipeo en la caja (AC310TC): se asocia con nota |
+| **GHJ459** | 01:30 | 03:25 | **Sale con la cámara de salida tapada**, sin cobro |
+| AG602LM | 04:10 | 05:05 | Cobro correcto |
+| **MNB204** | 05:40 | 07:30 | **Abono vencido** y sin cobro |
+| AB123CD | 06:10 | — | Sigue adentro al cierre |
+
+![Línea de tiempo](docs/linea_de_tiempo.png)
+
+## Usarlo con datos propios
+
+```bash
+# Fotos de las cámaras: <carpeta>/entrada/2026-12-16T21-05-00_0.jpg y <carpeta>/salida/...
+python -m app.cli procesar --carpeta /ruta/a/cuadros
+
+# O un video, indicando cámara y hora de inicio
+python -m app.cli procesar --video entrada.mp4 --camara entrada --inicio 2026-12-16T20:00
+
+# Cobros (hora, patente, monto, medio, operador) y abonados (patente, nombre, tipo, vence)
+python -m app.cli importar --cobros cobros.csv --abonados abonados.csv
+
+python -m app.cli reporte           # en la terminal
+uvicorn app.api:app                 # panel web
+```
+
+La caja también puede cargar cada cobro en el momento con `POST /api/cobros`.
+La tarifa y los umbrales están en [`app/config.py`](app/config.py).
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt && pytest
+```
+
+Cubren las reglas de formato, la votación, el agrupado de cuadros y cada tipo de alerta
+de la conciliación.
+
+## Limitaciones y próximos pasos
+
+- **Lo probé con imágenes sintéticas, no con un garage real.** Con cámaras reales hay
+  que medir la tasa de acierto de noche y, probablemente, ajustar el modelo de OCR
+  con fotos del lugar.
+- **La cámara importa más que el modelo.** Conviene una cámara con infrarrojo, a la
+  altura de la patente y donde los autos pasen despacio.
+- **Falta leer cámaras en vivo** (RTSP) en lugar de carpetas o videos.
+  `cv2.VideoCapture` ya acepta una URL `rtsp://`, así que es un paso corto.
+- **Las fotos tienen que guardarse fuera del garage** (en la nube) para que no se
+  puedan borrar en el lugar.
+- **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que
+  avise que hay cámaras, una política de cuánto tiempo se guardan las fotos y acceso
+  restringido al panel, que hoy no tiene login.
+
+## Créditos
+
+- Modelos de detección y OCR: [ankandrew](https://github.com/ankandrew) (licencia MIT).
+- La foto base del demo (`demo/assets/auto_base.png`) es la imagen de ejemplo del
+  repositorio [fast-alpr](https://github.com/ankandrew/fast-alpr) (licencia MIT).

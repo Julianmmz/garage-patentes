@@ -1,0 +1,8 @@
+fast-plate-ocr[onnx]==1.1.0
+open-image-models==0.6.0
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+fastapi==0.168.3
+uvicorn==0.58.0
