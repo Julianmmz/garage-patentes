@@ -4,6 +4,7 @@
     python -m app.cli procesar --video entrada.mp4 --camara entrada --inicio 2026-12-16T20:00
     python -m app.cli importar --cobros cobros.csv --abonados abonados.csv
     python -m app.cli reporte
+    python -m app.cli vivo --entrada rtsp://... --salida rtsp://... --panel
     python -m app.cli demo          # genera el turno simulado, lo procesa y levanta el panel
 """
 
@@ -50,14 +51,14 @@ def _importar(args) -> None:
 
 
 def _reporte(args) -> None:
-    from .datos import rango_datos, reporte
+    from .datos import periodo_por_defecto, rango_datos, reporte
 
     with sesion(CONFIG.db) as con:
-        ini, fin = rango_datos(con)
-        if ini is None:
+        if rango_datos(con)[0] is None:
             raise SystemExit("No hay pasadas en la base.")
-        desde = datetime.fromisoformat(args.desde or ini).replace(minute=0, second=0)
-        hasta = datetime.fromisoformat(args.hasta or fin)
+        d, h = periodo_por_defecto(con)
+        desde = datetime.fromisoformat(args.desde) if args.desde else d
+        hasta = datetime.fromisoformat(args.hasta) if args.hasta else h
         r = reporte(con, CONFIG, desde, hasta)
     s = r["resumen"]
     pesos = lambda n: f"${n:,}".replace(",", ".")
@@ -66,6 +67,28 @@ def _reporte(args) -> None:
           f"Cobrado: {pesos(s['cobrado'])} | En riesgo: {pesos(s['en_riesgo'])}\n")
     for a in r["alertas"]:
         print(f"[{a['gravedad'].upper():5}] {a['hora'][11:16]} {a['patente'] or '':8} {a['detalle']}")
+
+
+def _vivo(args) -> None:
+    import logging
+    import threading
+
+    from .vivo import correr
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s",
+                        datefmt="%H:%M:%S")
+    # Por variable de entorno, la clave de la cámara no queda en el historial de la terminal.
+    urls = {"entrada": args.entrada or CONFIG.rtsp_entrada, "salida": args.salida or CONFIG.rtsp_salida}
+    urls = {k: v for k, v in urls.items() if v}
+    if not urls:
+        raise SystemExit("Indicá al menos una cámara: --entrada/--salida o GARAGE_RTSP_ENTRADA/SALIDA")
+    if args.panel:
+        import uvicorn
+        threading.Thread(target=uvicorn.run, args=("app.api:app",),
+                         kwargs={"host": "0.0.0.0", "port": args.puerto, "log_level": "warning"},
+                         daemon=True).start()
+        print(f"Panel en http://localhost:{args.puerto}")
+    correr(urls, duracion=args.duracion)
 
 
 def _demo(args) -> None:
@@ -108,6 +131,14 @@ def main() -> None:
     s.add_argument("--desde")
     s.add_argument("--hasta")
     s.set_defaults(fn=_reporte)
+
+    s = sub.add_parser("vivo", help="leer cámaras IP en vivo por RTSP")
+    s.add_argument("--entrada", help="URL RTSP de la cámara de entrada")
+    s.add_argument("--salida", help="URL RTSP de la cámara de salida")
+    s.add_argument("--panel", action="store_true", help="levantar también el panel web")
+    s.add_argument("--puerto", type=int, default=8000)
+    s.add_argument("--duracion", type=float, help="segundos (para pruebas); sin esto, hasta Ctrl+C")
+    s.set_defaults(fn=_vivo)
 
     s = sub.add_parser("demo", help="turno simulado de punta a punta")
     s.add_argument("--puerto", type=int, default=8000)

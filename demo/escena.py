@@ -15,9 +15,11 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ASSETS = Path(__file__).parent / "assets"
+# La fuente viene con el repo, así el demo dibuja igual en Linux, Windows y macOS
+# (con otra fuente el OCR podría leer distinto).
 FUENTES = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ASSETS / "fuentes" / "DejaVuSansMono-Bold.ttf",
+    ASSETS / "fuentes" / "DejaVuSans-Bold.ttf",
 ]
 
 # Patente original de la foto base, en la imagen escalada x2.
@@ -28,7 +30,7 @@ _CENTRO = (694, 397)
 def _fuente(tamano: int) -> ImageFont.FreeTypeFont:
     for ruta in FUENTES:
         if Path(ruta).exists():
-            return ImageFont.truetype(ruta, tamano)
+            return ImageFont.truetype(str(ruta), tamano)
     return ImageFont.load_default(tamano)
 
 

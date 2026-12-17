@@ -48,6 +48,13 @@ def _dt(s: str) -> datetime:
     return datetime.fromisoformat(s)
 
 
+def _lapso(corte: dict) -> str:
+    """'de 03:10 a 03:50', o 'desde las 03:10 y sigue así' si el corte está en curso."""
+    if corte.get("en_curso"):
+        return f"desde las {_dt(corte['desde']):%H:%M} y sigue así"
+    return f"de {_dt(corte['desde']):%H:%M} a {_dt(corte['hasta']):%H:%M}"
+
+
 def _fotos(*pasadas) -> list[str]:
     return [p[k] for p in pasadas if p for k in ("recorte", "foto") if p.get(k)]
 
@@ -161,8 +168,9 @@ def conciliar(pasadas: list[dict], cortes: list[dict], cobros: list[dict],
                 alertas.append(Alerta(
                     "sin_salida_con_corte", "alta", ref["inicio"], patente,
                     f"Entró a las {hora_ref:%H:%M} y no hay salida registrada, pero la cámara de "
-                    f"salida estuvo {'tapada' if c['tipo'] == 'tapada' else 'sin señal'} de "
-                    f"{_dt(c['desde']):%H:%M} a {_dt(c['hasta']):%H:%M}. Verificar si el auto "
+                    f"salida {'está' if c.get('en_curso') else 'estuvo'} "
+                    f"{'tapada' if c['tipo'] == 'tapada' else 'sin señal'} "
+                    f"{_lapso(c)}. Verificar si el auto "
                     "sigue en el garage.", fotos, estimado - cobrado))
             else:
                 alertas.append(Alerta(
@@ -215,8 +223,7 @@ def conciliar(pasadas: list[dict], cortes: list[dict], cobros: list[dict],
         que = "tapada o a oscuras" if c["tipo"] == "tapada" else "sin enviar imágenes"
         alertas.append(Alerta(
             "corte_camara", "alta", c["desde"], None,
-            f"Cámara de {c['camara']} {que} de {_dt(c['desde']):%H:%M} a "
-            f"{_dt(c['hasta']):%H:%M} ({mins} min)."))
+            f"Cámara de {c['camara']} {que} {_lapso(c)} ({mins} min)."))
 
     alertas.sort(key=lambda a: (GRAVEDAD_ORDEN[a.gravedad], a.hora))
     clientes = [e for e in estadias if e.categoria == "cliente"]

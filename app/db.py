@@ -38,6 +38,15 @@ CREATE TABLE IF NOT EXISTS cobros (
 );
 CREATE INDEX IF NOT EXISTS ix_cobros_hora ON cobros(hora);
 
+-- Estado actual de cada cámara en vivo (una fila por cámara).
+CREATE TABLE IF NOT EXISTS camaras (
+    nombre        TEXT PRIMARY KEY,
+    estado        TEXT NOT NULL,        -- 'ok', 'sin_senal' o 'tapada'
+    desde         TEXT NOT NULL,        -- desde cuándo está en ese estado
+    ultimo_cuadro TEXT,
+    actualizado   TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS abonados (
     patente  TEXT PRIMARY KEY,
     nombre   TEXT,
@@ -49,8 +58,11 @@ CREATE TABLE IF NOT EXISTS abonados (
 
 def conectar(ruta: Path) -> sqlite3.Connection:
     ruta.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(ruta)
+    # Con cámaras en vivo escriben varios hilos y lee el panel: WAL permite
+    # leer mientras se escribe, y el timeout espera en lugar de fallar.
+    con = sqlite3.connect(ruta, timeout=10)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
     con.executescript(ESQUEMA)
     return con
 

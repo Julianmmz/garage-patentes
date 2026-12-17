@@ -54,6 +54,13 @@ class Config:
     minutos_sin_senal: int = 20        # sin cuadros por más de esto = corte
     brillo_minimo: float = 18          # cuadro más oscuro que esto = tapada
     contraste_minimo: float = 6
+    segundos_minimos_corte: float = 30  # cortes más cortos se ignoran
+
+    # Cámaras en vivo (RTSP)
+    rtsp_entrada: str = _env("GARAGE_RTSP_ENTRADA", "")
+    rtsp_salida: str = _env("GARAGE_RTSP_SALIDA", "")
+    segundos_entre_cuadros: float = 0.5  # cada cuánto se analiza un cuadro
+    segundos_sin_senal_vivo: float = 60   # sin cuadros nuevos por más de esto = corte
 
     tarifa: Tarifa = field(default_factory=Tarifa)
 

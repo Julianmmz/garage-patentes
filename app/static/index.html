@@ -20,6 +20,12 @@
   header form { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #b9bfca; }
   header input { background: #2a2e36; color: #fff; border: 1px solid #3a3f49; border-radius: 6px;
                  padding: 6px 8px; font: inherit; color-scheme: dark; }
+  .camaras { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .camaras:empty { display: none; }
+  .cam { font-size: 12px; border-radius: 20px; padding: 2px 10px 2px 8px; background: #2a2e36;
+         color: #e7e9ee; display: inline-flex; align-items: center; gap: 6px; }
+  .cam::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .cam.mal { background: #4a1f1f; color: #ffd9d6; }
   button { font: inherit; border-radius: 6px; border: 0; padding: 7px 14px; cursor: pointer;
            background: var(--azul); color: #fff; font-weight: 600; }
   main { max-width: 1200px; margin: 0 auto; padding: 24px 28px 60px; }
@@ -105,6 +111,7 @@
   <div>
     <h1>Control de patentes · Garage</h1>
     <p id="periodo">Cargando…</p>
+    <div class="camaras" id="camaras"></div>
   </div>
   <form id="rango">
     <label>Desde <input type="datetime-local" id="desde"></label>
@@ -157,6 +164,7 @@ const pesos = (n) => "$" + Math.round(n).toLocaleString("es-AR");
 const hhmm = (iso) => iso ? iso.slice(11, 16) : "—";
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 let datos = null;
+let rangoManual = "";  // vacío = período por defecto (en vivo se va actualizando)
 const ocultas = new Set(["info"]);
 
 function placa(p) {
@@ -256,8 +264,27 @@ function pintarLinea() {
 
 $("#rango").onsubmit = (ev) => {
   ev.preventDefault();
-  cargar(`?desde=${$("#desde").value}&hasta=${$("#hasta").value}`);
+  rangoManual = `?desde=${$("#desde").value}&hasta=${$("#hasta").value}`;
+  cargar(rangoManual);
 };
+
+// Cámaras en vivo: estado en el encabezado y el reporte se actualiza solo.
+const ESTADO_CAM = { ok: ["en vivo", "#4cc38a"], sin_senal: ["sin señal", "#ff6b5e"], tapada: ["tapada", "#ff6b5e"] };
+let enVivo = false;
+async function camaras() {
+  const lista = await (await fetch("/api/camaras")).json();
+  const activas = lista.filter((c) => c.activa);
+  enVivo = activas.length > 0;
+  $("#camaras").innerHTML = activas.map((c) => {
+    const [txt, color] = ESTADO_CAM[c.estado] || [c.estado, "#999"];
+    const desde = c.estado === "ok" ? "" : ` desde las ${hhmm(c.desde)}`;
+    return `<span class="cam ${c.estado === "ok" ? "" : "mal"}" style="--c:${color}">` +
+      `Cámara de ${esc(c.nombre)}: ${txt}${desde}</span>`;
+  }).join("");
+}
+setInterval(camaras, 5000);
+setInterval(() => { if (enVivo && !rangoManual) cargar(); }, 15000);
+camaras();
 $("#form-cobro").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
@@ -268,7 +295,7 @@ $("#form-cobro").onsubmit = async (ev) => {
   const j = await r.json();
   $("#msg").textContent = r.ok ? `Cobro cargado para ${j.patente}.` : (j.detail?.[0]?.msg || j.detail || "Error");
   $("#msg").style.color = r.ok ? "var(--ok)" : "var(--alta)";
-  if (r.ok) cargar(`?desde=${$("#desde").value}&hasta=${$("#hasta").value}`);
+  if (r.ok) cargar(rangoManual);
 };
 cargar();
 </script>

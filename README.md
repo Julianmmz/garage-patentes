@@ -13,7 +13,7 @@ llevan una cuenta independiente y el sistema marca dónde no coincide con la caj
 ## Cómo funciona
 
 ```
-cámara entrada ─┐                                      ┌─ cobros (caja / CSV / API)
+cámara entrada ─┐  (RTSP en vivo, video o fotos)                                      ┌─ cobros (caja / CSV / API)
                 ├─► detector YOLOv9 ─► OCR ─► votación ─► pasadas ─┐
 cámara salida ──┘   (dónde está la patente)  (entre cuadros)       ├─► conciliación ─► panel + alertas
                                                                     │
@@ -31,8 +31,8 @@ cámara salida ──┘   (dónde está la patente)  (entre cuadros)       ├�
    carácter por carácter, pesado por la confianza, y un error suelto en un cuadro borroso
    se cancela. Ver [`app/pasadas.py`](app/pasadas.py).
 5. **Salud de la cámara**: un cuadro casi negro o sin contraste cuenta como cámara
-   tapada, y un hueco sin imágenes como corte de señal. La cámara manda una foto de
-   control cada 10 minutos para que el hueco se note.
+   tapada, y un hueco sin imágenes como corte de señal. En vivo, el corte aparece en
+   el panel mientras está pasando, no recién cuando la cámara vuelve.
 6. **Conciliación**: arma las estadías (entrada + salida), calcula la tarifa y la compara
    con los cobros. Ver [`app/conciliacion.py`](app/conciliacion.py).
 
@@ -68,6 +68,8 @@ python -m app.cli demo
 ```
 
 Abrir <http://localhost:8000>. La primera vez se descargan los modelos (unos 13 MB).
+Los porcentajes de confianza pueden variar un poco entre máquinas. Por eso alguna
+lectura que está justo en el límite puede aparecer o no como "lectura dudosa".
 
 Con Docker:
 
@@ -102,6 +104,58 @@ es el escenario.
 
 ![Línea de tiempo](docs/linea_de_tiempo.png)
 
+## Cámaras en vivo (RTSP)
+
+Casi todas las cámaras IP transmiten por RTSP. Para leerlas en vivo:
+
+```bash
+export GARAGE_RTSP_ENTRADA='rtsp://usuario:clave@192.168.0.10:554/stream1'
+export GARAGE_RTSP_SALIDA='rtsp://usuario:clave@192.168.0.11:554/stream1'
+python -m app.cli vivo --panel
+```
+
+También se pueden pasar con `--entrada` y `--salida`. Con las variables de entorno, la
+clave no queda en el historial de la terminal. En los logs, la clave aparece como `***`.
+
+- **Cada cámara se lee en su propio hilo, que guarda solo el último cuadro.** Si el
+  análisis se atrasa, se saltean cuadros en lugar de acumular demora. Se analizan
+  2 cuadros por segundo, que alcanzan para un auto que entra despacio.
+- **Si la cámara se corta, se reconecta sola.** Reintenta cada 1, 2, 4... hasta 10
+  segundos. Si estuvo más de un minuto sin imágenes, el corte queda registrado.
+- **El panel muestra el estado de cada cámara** (en vivo, sin señal o tapada) y se
+  actualiza solo. Si una cámara está cortada, la alerta aparece en el momento, y los
+  autos que entran durante el corte quedan marcados para verificar.
+- **Las cámaras se leen por TCP**: por UDP se pierden paquetes y llegan cuadros rotos.
+  La cámara tiene que mandar un cuadro completo (keyframe) cada 1 o 2 segundos. Casi
+  todas lo hacen de fábrica; si no, se configura como "intervalo de I-frame" o "GOP".
+
+La ruta del stream (`/stream1`, `/h264/ch1/main/av_stream`, etc.) depende de la marca;
+suele estar en el manual o en la configuración web de la cámara.
+
+### Probarlo sin cámaras
+
+Con [mediamtx](https://github.com/bluenviron/mediamtx) como servidor RTSP y `ffmpeg`
+transmitiendo un video generado, el sistema se comporta igual que con una cámara real:
+
+```bash
+python -m demo.video_demo demo/data/entrada.mp4 AF482KJ KPQ318 OIL150
+docker run -d --rm --network host bluenviron/mediamtx
+ffmpeg -re -stream_loop -1 -i demo/data/entrada.mp4 -c:v libx264 -preset ultrafast \
+       -tune zerolatency -g 10 -f rtsp rtsp://localhost:8554/entrada
+python -m app.cli vivo --entrada rtsp://localhost:8554/entrada --panel
+```
+
+Si cortás `ffmpeg`, en unos 15 segundos el panel muestra la cámara sin señal, y al
+volver a lanzarlo se reconecta sola.
+
+Con Docker, la base y las fotos van en un volumen para que no se pierdan:
+
+```bash
+docker run -p 8000:8000 -v garage-datos:/app/data \
+  -e GARAGE_RTSP_ENTRADA -e GARAGE_RTSP_SALIDA \
+  garage-patentes python -m app.cli vivo --panel
+```
+
 ## Usarlo con datos propios
 
 ```bash
@@ -127,8 +181,8 @@ La tarifa y los umbrales están en [`app/config.py`](app/config.py).
 pip install -r requirements-dev.txt && pytest
 ```
 
-Cubren las reglas de formato, la votación, el agrupado de cuadros y cada tipo de alerta
-de la conciliación.
+Cubren las reglas de formato, la votación, el agrupado de cuadros, cada tipo de alerta
+de la conciliación, la reconexión de las cámaras y los cortes en curso.
 
 ## Limitaciones y próximos pasos
 
@@ -137,8 +191,9 @@ de la conciliación.
   con fotos del lugar.
 - **La cámara importa más que el modelo.** Conviene una cámara con infrarrojo, a la
   altura de la patente y donde los autos pasen despacio.
-- **Falta leer cámaras en vivo** (RTSP) en lugar de carpetas o videos.
-  `cv2.VideoCapture` ya acepta una URL `rtsp://`, así que es un paso corto.
+- **La lectura en vivo la probé con un servidor RTSP local**, no con cámaras de una
+  marca en particular. Algunas cámaras necesitan ajustes propios (ruta del stream,
+  keyframes, resolución del substream).
 - **Las fotos tienen que guardarse fuera del garage** (en la nube) para que no se
   puedan borrar en el lugar.
 - **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que
@@ -150,3 +205,5 @@ de la conciliación.
 - Modelos de detección y OCR: [ankandrew](https://github.com/ankandrew) (licencia MIT).
 - La foto base del demo (`demo/assets/auto_base.png`) es la imagen de ejemplo del
   repositorio [fast-alpr](https://github.com/ankandrew/fast-alpr) (licencia MIT).
+- Fuentes DejaVu, en `demo/assets/fuentes/` (licencia Bitstream Vera, incluida en esa
+  carpeta).

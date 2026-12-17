@@ -61,7 +61,15 @@ class Procesador:
         self.lector = lector or Lector(cfg.modelo_detector, cfg.modelo_ocr)
         cfg.fotos.mkdir(parents=True, exist_ok=True)
 
-    def procesar(self, camara: str, cuadros: Iterator[tuple[datetime, np.ndarray]]) -> dict:
+    def procesar(self, camara: str, cuadros: Iterator[tuple[datetime, np.ndarray]],
+                 sin_senal: timedelta | None = None) -> dict:
+        """Lee las patentes de una secuencia de cuadros de una cámara.
+
+        `sin_senal` es el hueco entre cuadros que cuenta como corte. Para fotos
+        de control cada 10 minutos el valor por defecto es 20 minutos; con una
+        cámara en vivo, que manda varios cuadros por segundo, conviene mucho menos.
+        """
+        sin_senal = sin_senal or timedelta(minutes=self.cfg.minutos_sin_senal)
         agrupador = Agrupador(self.cfg.segundos_entre_pasadas)
         stats = {"cuadros": 0, "pasadas": 0, "cortes": 0}
         ultimo: datetime | None = None
@@ -70,16 +78,14 @@ class Procesador:
         for ts, cuadro in cuadros:
             stats["cuadros"] += 1
             # Salud de la cámara: huecos sin imágenes o cuadros a oscuras.
-            if ultimo and ts - ultimo > timedelta(minutes=self.cfg.minutos_sin_senal):
-                self._corte(camara, ultimo, ts, "sin_senal")
-                stats["cortes"] += 1
+            if ultimo and ts - ultimo > sin_senal:
+                stats["cortes"] += self._corte(camara, ultimo, ts, "sin_senal")
             ultimo = ts
             if estado_cuadro(cuadro, self.cfg.brillo_minimo, self.cfg.contraste_minimo) == "tapada":
                 tapada_desde = tapada_desde or ts
                 continue
             if tapada_desde:
-                self._corte(camara, tapada_desde, ts, "tapada")
-                stats["cortes"] += 1
+                stats["cortes"] += self._corte(camara, tapada_desde, ts, "tapada")
                 tapada_desde = None
 
             lecturas = self.lector.leer(cuadro)
@@ -88,17 +94,22 @@ class Procesador:
                 stats["pasadas"] += 1
 
         if tapada_desde and ultimo:
-            self._corte(camara, tapada_desde, ultimo, "tapada")
-            stats["cortes"] += 1
+            stats["cortes"] += self._corte(camara, tapada_desde, ultimo, "tapada")
         for pasada in agrupador.cerrar_todo():
             self._guardar(pasada)
             stats["pasadas"] += 1
         self.con.commit()
         return stats
 
-    def _corte(self, camara: str, desde: datetime, hasta: datetime, tipo: str) -> None:
+    def _corte(self, camara: str, desde: datetime, hasta: datetime, tipo: str) -> int:
+        """Guarda un corte. Los muy cortos (un reflejo, un cuadro negro suelto)
+        no cuentan. Devuelve 1 si se guardó."""
+        if (hasta - desde).total_seconds() < self.cfg.segundos_minimos_corte:
+            return 0
         self.con.execute("INSERT INTO cortes_camara (camara, desde, hasta, tipo) VALUES (?,?,?,?)",
                          (camara, desde.isoformat(), hasta.isoformat(), tipo))
+        self.con.commit()  # en vivo, el panel lo tiene que ver enseguida
+        return 1
 
     def _guardar(self, p: Pasada) -> None:
         patente, confianza = p.resultado()
@@ -122,3 +133,4 @@ class Procesador:
             "VALUES (?,?,?,?,?,?,?,?)",
             (p.camara, p.inicio.isoformat(), p.fin.isoformat(), patente, confianza,
              json.dumps(lecturas), foto, recorte))
+        self.con.commit()

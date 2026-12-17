@@ -6,6 +6,7 @@ Los dos modelos son ONNX y corren en CPU. Se descargan solos la primera vez.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,9 +35,16 @@ class Lector:
 
         self._det = create_detector(detector)
         self._ocr = LicensePlateRecognizer(ocr, device="cpu")
+        # Con varias cámaras en vivo, cada una corre en su hilo y comparten los
+        # modelos: se usan de a uno por vez.
+        self._lock = threading.Lock()
 
     def leer(self, cuadro: np.ndarray) -> list[Lectura]:
         """Devuelve una lectura por cada patente encontrada en el cuadro (BGR)."""
+        with self._lock:
+            return self._leer(cuadro)
+
+    def _leer(self, cuadro: np.ndarray) -> list[Lectura]:
         lecturas = []
         alto, ancho = cuadro.shape[:2]
         for det in self._det.predict(cuadro):

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import CONFIG
-from .datos import rango_datos, registrar_cobro, reporte
+from .datos import camaras, periodo_por_defecto, registrar_cobro, reporte
 from .db import sesion
 from .patentes import es_valida, normalizar
 
@@ -34,13 +34,16 @@ def panel():
 def api_reporte(desde: datetime | None = Query(None), hasta: datetime | None = Query(None)):
     with sesion(CONFIG.db) as con:
         if desde is None or hasta is None:
-            ini, fin = rango_datos(con)
-            if ini is None:
-                ahora = datetime.now()
-                ini, fin = (ahora - timedelta(hours=12)).isoformat(), ahora.isoformat()
-            desde = desde or datetime.fromisoformat(ini).replace(minute=0, second=0)
-            hasta = hasta or datetime.fromisoformat(fin) + timedelta(minutes=1)
+            d, h = periodo_por_defecto(con)
+            desde, hasta = desde or d, hasta or h
         return reporte(con, CONFIG, desde, hasta)
+
+
+@app.get("/api/camaras")
+def api_camaras():
+    """Estado de las cámaras en vivo (vacío si no se usa `vivo`)."""
+    with sesion(CONFIG.db) as con:
+        return camaras(con)
 
 
 class Cobro(BaseModel):
