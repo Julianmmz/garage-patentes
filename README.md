@@ -237,7 +237,8 @@ python -m app.cli historial --sin-ingresos --limite 200
 
 Cada registro lleva un hash encadenado con el anterior. Si alguien edita o borra un
 registro tocando la base a mano, el panel y la terminal avisan desde qué registro se
-rompió la cadena.
+rompió la cadena. Lo que la cadena sola no ve (que borren los últimos registros o que
+rehagan todos los hashes) lo detecta la [copia fuera del garage](#copia-fuera-del-garage).
 
 **La caja no usa usuario y clave**: carga cada cobro con un token que solo sirve para
 eso, sin acceso al panel ni a las fotos. El dueño los crea y revoca desde el panel, o:
@@ -266,6 +267,46 @@ Cómo está protegido:
 **Para usarlo fuera de la red local, servilo por HTTPS** (por ejemplo, detrás de Caddy
 o nginx) y poné `GARAGE_COOKIE_SEGURA=1`, para que la cookie no viaje sin cifrar.
 
+## Copia fuera del garage
+
+Las fotos y el historial se copian a un bucket compatible con S3 (AWS S3, Cloudflare R2,
+Backblaze B2, MinIO) o a una carpeta, por ejemplo un disco de red en otro lugar. Así, si
+alguien borra una foto o toca la base en la computadora del garage, la copia sigue estando
+y el dueño se entera.
+
+```bash
+export GARAGE_NUBE_BUCKET=mi-garage-copia
+export GARAGE_NUBE_ENDPOINT=https://<cuenta>.r2.cloudflarestorage.com   # vacío para AWS
+export AWS_ACCESS_KEY_ID=...  AWS_SECRET_ACCESS_KEY=...
+# o, en lugar del bucket: export GARAGE_NUBE_CARPETA=/mnt/copia
+
+python -m app.cli nube subir                # una vez
+python -m app.cli nube subir --seguir       # cada minuto (GARAGE_NUBE_CADA), como servicio
+python -m app.cli nube estado
+python -m app.cli nube verificar            # compara el garage con la copia
+python -m app.cli nube verificar --recuperar-fotos
+```
+
+Con `vivo` y la copia configurada, se sube sola cada minuto mientras se leen las cámaras.
+
+- **Nunca pisa ni borra lo que subió.** Cada archivo se sube con `If-None-Match: *`: si
+  ya existe en la nube, el servidor lo rechaza. El historial se sube en tandas nuevas,
+  sin reescribir las anteriores.
+- **Las fotos se escriben completas antes de subirse** (a un temporal que después se
+  renombra), así nunca queda en la nube una foto a medio guardar.
+- **Comparar con la copia** (en el panel o con `nube verificar`) muestra las fotos
+  borradas o cambiadas en el garage, y los registros del historial borrados o cambiados,
+  incluso si alguien rehízo los hashes. También revisa la cadena de la copia en sí.
+- **El panel muestra el estado de la copia** solo al dueño: cuándo fue la última, qué
+  falta subir y el último error. Si pasan 15 minutos sin copia (por ejemplo, porque
+  desenchufaron internet), se pone en rojo.
+
+Para que la copia sirva de verdad, **la clave de acceso que queda en el garage no tiene
+que poder borrar**: dale solo permiso para subir (`s3:PutObject`), listar y leer, sin
+`s3:DeleteObject`. Mejor todavía, activá el bloqueo de objetos del bucket (Object Lock
+en S3 y B2, bloqueo de bucket en R2) por el tiempo que quieras guardar las fotos. Sin
+eso, quien tenga esa clave puede borrar la copia.
+
 ## Tests
 
 ```bash
@@ -276,7 +317,9 @@ Cubren las reglas de formato, la votación, el agrupado de cuadros, cada tipo de
 de la conciliación, la reconexión de las cámaras, los cortes en curso y el acceso al
 panel (login, bloqueo, sesiones vencidas, fotos, token de la caja, roles, migración
 de bases viejas e historial: qué se registra, que no se guarden claves y que detecte
-registros editados o borrados).
+registros editados o borrados) y la copia fuera del garage (contra una carpeta y
+contra S3 simulado con moto: que no pise nada, que detecte y recupere fotos borradas,
+y que encuentre registros borrados aunque se hayan rehecho los hashes).
 
 ## Limitaciones y próximos pasos
 
@@ -288,12 +331,13 @@ registros editados o borrados).
 - **La lectura en vivo la probé con un servidor RTSP local**, no con cámaras de una
   marca en particular. Algunas cámaras necesitan ajustes propios (ruta del stream,
   keyframes, resolución del substream).
-- **Las fotos tienen que guardarse fuera del garage** (en la nube) para que no se
-  puedan borrar en el lugar.
-- **El historial detecta ediciones, no a alguien con acceso total a la base.** Quien
-  pueda escribir en el archivo puede borrar los últimos registros o rehacer todos los
-  hashes sin que se note. Para eso hace falta copiar el historial fuera del garage
-  (por ejemplo, junto con las fotos).
+- **La copia protege lo que ya se subió, no lo que todavía no.** Lo que se borre en el
+  garage antes de la siguiente copia (hasta un minuto, o más si se corta internet) se
+  pierde. El panel avisa si la copia se atrasa, pero no lo puede evitar.
+- **La copia la probé con S3 simulado** (moto), no con una cuenta real de AWS, R2 o B2.
+- **Se copian las fotos y el historial, no las pasadas ni los cobros.** Las fotos son
+  la prueba de cada pasada, pero si alguien borra pasadas de la base, la comparación no
+  lo muestra todavía.
 - **El bloqueo por intentos se guarda en memoria**: se reinicia si se reinicia el
   servidor. Para un panel con pocos usuarios alcanza.
 - **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que

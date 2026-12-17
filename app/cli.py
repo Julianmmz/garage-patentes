@@ -95,7 +95,15 @@ def _vivo(args) -> None:
                          kwargs={"host": "0.0.0.0", "port": args.puerto, "log_level": "warning"},
                          daemon=True).start()
         print(f"Panel en http://localhost:{args.puerto}")
-    correr(urls, duracion=args.duracion)
+    from . import nube
+
+    parar_copia = threading.Event()
+    if nube.destino_configurado() is not None:
+        threading.Thread(target=nube.seguir, args=(CONFIG, parar_copia), daemon=True, name="nube").start()
+    try:
+        correr(urls, duracion=args.duracion)
+    finally:
+        parar_copia.set()
 
 
 def _pedir_clave(stdin: bool) -> str:
@@ -167,6 +175,60 @@ def _historial(args) -> None:
     else:
         raise SystemExit(f"\nATENCIÓN: el historial fue modificado. La cadena se rompe en el registro "
                          f"#{v['roto_en']}.")
+
+
+def _nube(args) -> None:
+    import logging
+
+    from . import nube
+
+    destino = nube.destino_configurado()
+    if destino is None:
+        raise SystemExit("No hay copia configurada: poné GARAGE_NUBE_BUCKET (y las credenciales) "
+                         "o GARAGE_NUBE_CARPETA.")
+    if args.accion == "subir" and args.seguir:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s",
+                            datefmt="%H:%M:%S")
+        try:
+            nube.seguir()
+        except KeyboardInterrupt:
+            pass
+        return
+    with sesion(CONFIG.db) as con:
+        if args.accion == "subir":
+            r = nube.sincronizar(con, destino)
+            print(f"Subidas a {destino.nombre}: {r['fotos']} fotos y {r['historial']} registros del historial.")
+        elif args.accion == "estado":
+            e = nube.estado(con)
+            print(f"Destino: {e['destino']}")
+            print(f"Última copia completa: {e['ultima_ok'] or 'nunca'}")
+            if e["ultimo_error"]:
+                print(f"Último error: {e['ultimo_error']}")
+            print(f"Pendientes: {e['pendientes']['fotos']} fotos y "
+                  f"{e['pendientes']['historial']} registros del historial")
+        else:
+            v = nube.verificar(con, destino, recuperar_fotos=args.recuperar_fotos)
+            print(f"En la nube: {v['historial_en_nube']} registros del historial y {v['fotos_en_nube']} fotos.")
+            if not v["historial_nube_integro"]:
+                print(f"La copia del historial está rota desde el registro #{v['historial_nube_roto_en']} "
+                      f"(conflictos: {v['historial_conflictos'] or 'ninguno'}).")
+            if v["historial_borrado"]:
+                print(f"Registros del historial borrados en el garage: {v['historial_borrado']}")
+            if v["historial_distinto"]:
+                print(f"Registros del historial cambiados en el garage: {v['historial_distinto']}")
+            if v["fotos_borradas"]:
+                print(f"Fotos borradas en el garage ({len(v['fotos_borradas'])}): "
+                      + ", ".join(v["fotos_borradas"][:20]))
+            if v["fotos_distintas"]:
+                print(f"Fotos cambiadas en el garage ({len(v['fotos_distintas'])}): "
+                      + ", ".join(v["fotos_distintas"][:20]))
+            if v["fotos_recuperadas"]:
+                print(f"Fotos recuperadas desde la nube: {v['fotos_recuperadas']}.")
+            if not v["ok"]:
+                raise SystemExit("\nATENCIÓN: lo que había en el garage no coincidía con la copia."
+                                 if v["fotos_recuperadas"] else
+                                 "\nATENCIÓN: lo que hay en el garage no coincide con la copia.")
+            print("Todo coincide con la copia.")
 
 
 def _demo(args) -> None:
@@ -245,6 +307,13 @@ def main() -> None:
     s.add_argument("--limite", type=int, default=50)
     s.add_argument("--sin-ingresos", action="store_true", help="solo cambios, sin los ingresos")
     s.set_defaults(fn=_historial)
+
+    s = sub.add_parser("nube", help="copia de fotos e historial fuera del garage")
+    s.add_argument("accion", choices=["subir", "estado", "verificar"])
+    s.add_argument("--seguir", action="store_true", help="al subir: repetir cada GARAGE_NUBE_CADA segundos")
+    s.add_argument("--recuperar-fotos", action="store_true",
+                   help="al verificar: bajar de la nube las fotos borradas o cambiadas")
+    s.set_defaults(fn=_nube)
 
     s = sub.add_parser("demo", help="turno simulado de punta a punta")
     s.add_argument("--puerto", type=int, default=8000)

@@ -23,6 +23,17 @@ from .config import CONFIG, Config
 from .lector import Lector
 from .pasadas import Agrupador, Pasada, estado_cuadro
 
+
+def _escribir_jpg(ruta: Path, imagen: np.ndarray, params: list[int] | None = None) -> None:
+    """Escribe en un temporal y lo renombra: la copia a la nube nunca ve una
+    foto a medio escribir (y lo que sube no se puede corregir después)."""
+    ok, datos = cv2.imencode(".jpg", imagen, params or [])
+    if not ok:
+        raise ValueError(f"No se pudo codificar {ruta.name}")
+    temporal = ruta.with_name(f".{ruta.name}.tmp")
+    temporal.write_bytes(datos.tobytes())
+    temporal.replace(ruta)
+
 _NOMBRE = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})")
 
 
@@ -123,8 +134,8 @@ class Procesador:
             alto = 540
             cuadro = cv2.resize(cuadro, (int(cuadro.shape[1] * alto / cuadro.shape[0]), alto))
             foto, recorte = f"{base}.jpg", f"{base}_patente.jpg"
-            cv2.imwrite(str(self.cfg.fotos / foto), cuadro, [cv2.IMWRITE_JPEG_QUALITY, 82])
-            cv2.imwrite(str(self.cfg.fotos / recorte), recorte_img)
+            _escribir_jpg(self.cfg.fotos / foto, cuadro, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            _escribir_jpg(self.cfg.fotos / recorte, recorte_img)
         lecturas = [{"texto": l.texto, "crudo": l.texto_crudo,
                      "confianza": round(l.confianza, 3), "det": round(l.confianza_det, 3)}
                     for l in p.lecturas]

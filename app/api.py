@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import auth, historial
+from . import auth, historial, nube
 from .config import CONFIG
 from .datos import camaras, periodo_por_defecto, registrar_cobro, reporte
 from .db import sesion
@@ -331,3 +331,21 @@ def api_historial(ingresos: bool = Query(True), limite: int = Query(200, ge=1, l
     """Cambios de usuarios y tokens, e ingresos al panel. Solo lectura: no hay
     forma de editar ni borrar registros desde la API."""
     return {"registros": historial.listar(con, limite, ingresos), "integridad": historial.verificar(con)}
+
+
+@app.get("/api/nube")
+def api_nube(_: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    return nube.estado(con, CONFIG)
+
+
+@app.get("/api/nube/verificar")
+def api_nube_verificar(_: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    """Compara con la copia (solo lee: no recupera fotos; eso, desde la terminal)."""
+    destino = nube.destino_configurado(CONFIG)
+    if destino is None:
+        raise HTTPException(409, "No hay copia en la nube configurada.")
+    try:
+        return nube.verificar(con, destino, CONFIG)
+    except Exception as e:
+        log.warning("No se pudo verificar la copia: %s", e)
+        raise HTTPException(502, "No se pudo leer la copia en la nube. Probá más tarde.")

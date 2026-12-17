@@ -84,6 +84,17 @@ CREATE TABLE IF NOT EXISTS historial (
     hash      TEXT NOT NULL             -- encadenado con el registro anterior
 );
 
+-- Copia en la nube (ver nube.py): qué fotos se subieron y hasta dónde el historial.
+CREATE TABLE IF NOT EXISTS nube_subidos (
+    clave   TEXT PRIMARY KEY,           -- 'fotos/<archivo>'
+    md5     TEXT NOT NULL,
+    subido  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS nube_estado (
+    clave   TEXT PRIMARY KEY,
+    valor   TEXT
+);
+
 CREATE TABLE IF NOT EXISTS abonados (
     patente  TEXT PRIMARY KEY,
     nombre   TEXT,

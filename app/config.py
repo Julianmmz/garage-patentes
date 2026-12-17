@@ -69,6 +69,15 @@ class Config:
     # Poner en 1 cuando el panel se sirve por HTTPS: la cookie no viaja por HTTP.
     cookie_segura: bool = _env("GARAGE_COOKIE_SEGURA", False)
 
+    # Copia fuera del garage (ver nube.py). Un bucket S3 o compatible, o una carpeta.
+    nube_bucket: str = _env("GARAGE_NUBE_BUCKET", "")
+    nube_prefijo: str = _env("GARAGE_NUBE_PREFIJO", "garage")
+    nube_endpoint: str = _env("GARAGE_NUBE_ENDPOINT", "")   # R2, B2, MinIO; vacío = AWS
+    nube_region: str = _env("GARAGE_NUBE_REGION", "")
+    nube_carpeta: str = _env("GARAGE_NUBE_CARPETA", "")
+    nube_cada: float = _env("GARAGE_NUBE_CADA", 60.0)       # segundos entre copias
+    nube_minutos_atraso: int = 15     # sin copia por más de esto = aviso en el panel
+
     tarifa: Tarifa = field(default_factory=Tarifa)
 
 
