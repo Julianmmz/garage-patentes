@@ -218,6 +218,27 @@ python -m app.cli usuario borrar pedro
 - Las bases creadas antes de los roles se actualizan solas: los usuarios que ya
   existían quedan como dueños, porque antes veían todo.
 
+**Historial de usuarios y accesos**: el dueño ve en el panel quién hizo qué y cuándo,
+con la IP desde la que entró. Queda registrado:
+
+- altas y bajas de usuarios, cambios de rol y de clave;
+- tokens de la caja creados y revocados;
+- ingresos al panel e intentos fallidos (se pueden ocultar con una casilla).
+
+Nunca se guardan claves ni tokens. Si alguien intenta entrar con un usuario que no
+existe, tampoco se guarda lo que escribió (a veces es una clave tipeada en el campo
+equivocado). El encargado no ve el historial, y nadie lo puede editar ni borrar desde
+el panel ni la API. Desde la terminal:
+
+```bash
+python -m app.cli historial                # últimos 50
+python -m app.cli historial --sin-ingresos --limite 200
+```
+
+Cada registro lleva un hash encadenado con el anterior. Si alguien edita o borra un
+registro tocando la base a mano, el panel y la terminal avisan desde qué registro se
+rompió la cadena.
+
 **La caja no usa usuario y clave**: carga cada cobro con un token que solo sirve para
 eso, sin acceso al panel ni a las fotos. El dueño los crea y revoca desde el panel, o:
 
@@ -253,8 +274,9 @@ pip install -r requirements-dev.txt && pytest
 
 Cubren las reglas de formato, la votación, el agrupado de cuadros, cada tipo de alerta
 de la conciliación, la reconexión de las cámaras, los cortes en curso y el acceso al
-panel (login, bloqueo, sesiones vencidas, fotos, token de la caja, roles y migración
-de bases viejas).
+panel (login, bloqueo, sesiones vencidas, fotos, token de la caja, roles, migración
+de bases viejas e historial: qué se registra, que no se guarden claves y que detecte
+registros editados o borrados).
 
 ## Limitaciones y próximos pasos
 
@@ -268,8 +290,10 @@ de bases viejas).
   keyframes, resolución del substream).
 - **Las fotos tienen que guardarse fuera del garage** (en la nube) para que no se
   puedan borrar en el lugar.
-- **No hay historial de cambios de usuarios en el panel**: las altas, bajas y cambios
-  de rol quedan en el log del servidor, no en la base.
+- **El historial detecta ediciones, no a alguien con acceso total a la base.** Quien
+  pueda escribir en el archivo puede borrar los últimos registros o rehacer todos los
+  hashes sin que se note. Para eso hace falta copiar el historial fuera del garage
+  (por ejemplo, junto con las fotos).
 - **El bloqueo por intentos se guarda en memoria**: se reinicia si se reinicia el
   servidor. Para un panel con pocos usuarios alcanza.
 - **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que

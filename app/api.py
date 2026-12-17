@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import auth
+from . import auth, historial
 from .config import CONFIG
 from .datos import camaras, periodo_por_defecto, registrar_cobro, reporte
 from .db import sesion
@@ -77,6 +77,10 @@ def _sin_plata(r: dict) -> dict:
     return r
 
 
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
 def _exigir_csrf(request: Request) -> None:
     if request.headers.get(ENCABEZADO_CSRF) != "1":
         raise HTTPException(403, "Pedido rechazado.")
@@ -122,7 +126,7 @@ def estado_login(con=Depends(_con)):
 def login(datos: Credenciales, request: Request, response: Response, con=Depends(_con)):
     _exigir_csrf(request)
     usuario = datos.usuario.strip().lower()
-    ip = request.client.host if request.client else "?"
+    ip = _ip(request)
     espera = max(por_usuario.bloqueado(usuario), por_ip.bloqueado(ip))
     if espera:
         raise HTTPException(429, f"Demasiados intentos. Probá de nuevo en {int(espera // 60) + 1} min.")
@@ -130,9 +134,18 @@ def login(datos: Credenciales, request: Request, response: Response, con=Depends
         por_usuario.fallo(usuario)
         por_ip.fallo(ip)
         log.warning("Ingreso fallido: usuario=%r ip=%s", usuario, ip)
+        # Si el usuario no existe no se guarda lo que se escribió: a veces la
+        # gente pone la clave en el campo del usuario.
+        if auth.rol_de(con, usuario):
+            historial.registrar(con, usuario, "ingreso_fallido", usuario, "clave incorrecta", ip)
+        else:
+            historial.registrar(con, "?", "ingreso_fallido", None, "usuario inexistente", ip)
+        con.commit()  # se guarda aunque el pedido termine en error
         raise HTTPException(401, "Usuario o clave incorrectos.")
     por_usuario.exito(usuario)
     token = auth.abrir_sesion(con, usuario, CONFIG.horas_sesion)
+    historial.registrar(con, usuario, "ingreso", usuario, None, ip)
+    con.commit()
     response.set_cookie(COOKIE, token, max_age=int(CONFIG.horas_sesion * 3600), httponly=True,
                         samesite="strict", secure=CONFIG.cookie_segura, path="/")
     log.info("Ingreso: usuario=%r ip=%s", usuario, ip)
@@ -245,7 +258,8 @@ def api_crear_usuario(datos: NuevoUsuario, request: Request,
     if auth.rol_de(con, datos.usuario) is not None:
         raise HTTPException(409, "Ya existe ese usuario.")
     try:
-        rol = auth.crear_usuario(con, datos.usuario, datos.clave, datos.rol)
+        rol = auth.crear_usuario(con, datos.usuario, datos.clave, datos.rol,
+                                 actor=usuario["usuario"], ip=_ip(request))
     except auth.ErrorUsuario as e:
         _error_usuario(e)
     log.info("Usuario creado: %r (%s) por %r", datos.usuario, rol, usuario["usuario"])
@@ -260,9 +274,9 @@ def api_cambiar_usuario(nombre: str, datos: CambioUsuario, request: Request,
         raise HTTPException(404, "No existe ese usuario.")
     try:
         if datos.clave:
-            auth.crear_usuario(con, nombre, datos.clave)
+            auth.crear_usuario(con, nombre, datos.clave, actor=usuario["usuario"], ip=_ip(request))
         if datos.rol:
-            auth.cambiar_rol(con, nombre, datos.rol)
+            auth.cambiar_rol(con, nombre, datos.rol, actor=usuario["usuario"], ip=_ip(request))
     except auth.ErrorUsuario as e:
         _error_usuario(e)
     log.info("Usuario modificado: %r por %r", nombre, usuario["usuario"])
@@ -276,7 +290,7 @@ def api_borrar_usuario(nombre: str, request: Request,
     if nombre.strip().lower() == usuario["usuario"]:
         raise HTTPException(400, "No podés borrar tu propio usuario.")
     try:
-        if not auth.borrar_usuario(con, nombre):
+        if not auth.borrar_usuario(con, nombre, actor=usuario["usuario"], ip=_ip(request)):
             raise HTTPException(404, "No existe ese usuario.")
     except auth.ErrorUsuario as e:
         _error_usuario(e)
@@ -298,14 +312,22 @@ def api_crear_token(datos: NuevoToken, request: Request,
                     usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
     _exigir_csrf(request)
     log.info("Token creado: %r por %r", datos.nombre, usuario["usuario"])
-    return {"token": auth.crear_token(con, datos.nombre.strip())}
+    return {"token": auth.crear_token(con, datos.nombre.strip(), actor=usuario["usuario"], ip=_ip(request))}
 
 
 @app.delete("/api/tokens/{id_}")
 def api_borrar_token(id_: str, request: Request,
                      usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
     _exigir_csrf(request)
-    if not auth.borrar_token(con, id_):
+    if not auth.borrar_token(con, id_, actor=usuario["usuario"], ip=_ip(request)):
         raise HTTPException(404, "No existe ese token.")
     log.info("Token borrado: %s por %r", id_, usuario["usuario"])
     return {"ok": True}
+
+
+@app.get("/api/historial")
+def api_historial(ingresos: bool = Query(True), limite: int = Query(200, ge=1, le=2000),
+                  usuario: dict = Depends(requiere("administrar")), con=Depends(_con)):
+    """Cambios de usuarios y tokens, e ingresos al panel. Solo lectura: no hay
+    forma de editar ni borrar registros desde la API."""
+    return {"registros": historial.listar(con, limite, ingresos), "integridad": historial.verificar(con)}

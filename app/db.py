@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS tokens_api (
     creado      TEXT NOT NULL
 );
 
+-- Historial de cambios de usuarios y accesos (ver historial.py).
+CREATE TABLE IF NOT EXISTS historial (
+    id        INTEGER PRIMARY KEY,
+    hora      TEXT NOT NULL,
+    actor     TEXT NOT NULL,            -- quién lo hizo: usuario del panel o 'terminal'
+    accion    TEXT NOT NULL,
+    objetivo  TEXT,                     -- usuario o token afectado
+    detalle   TEXT,
+    ip        TEXT,
+    hash      TEXT NOT NULL             -- encadenado con el registro anterior
+);
+
 CREATE TABLE IF NOT EXISTS abonados (
     patente  TEXT PRIMARY KEY,
     nombre   TEXT,

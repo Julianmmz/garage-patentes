@@ -28,6 +28,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+from . import historial
+
 # scrypt: costo pensado para que probar claves por fuerza bruta sea lento.
 _N, _R, _P = 2**14, 8, 1
 CLAVE_MINIMA = 10
@@ -96,7 +98,8 @@ def rol_de(con: sqlite3.Connection, usuario: str) -> str | None:
     return fila["rol"] if fila else None
 
 
-def crear_usuario(con: sqlite3.Connection, usuario: str, clave: str, rol: str | None = None) -> str:
+def crear_usuario(con: sqlite3.Connection, usuario: str, clave: str, rol: str | None = None,
+                  actor: str = "terminal", ip: str | None = None) -> str:
     """Crea el usuario o, si ya existe, le cambia la clave (y el rol, si se indica).
 
     Sin rol: el primer usuario es dueño y los siguientes, encargados.
@@ -118,11 +121,19 @@ def crear_usuario(con: sqlite3.Connection, usuario: str, clave: str, rol: str | 
         (usuario, hash_clave(clave), rol, _ahora().isoformat()))
     # Cambiar la clave cierra las sesiones abiertas de ese usuario.
     con.execute("DELETE FROM sesiones WHERE usuario = ?", (usuario,))
+    if actual is None:
+        historial.registrar(con, actor, "usuario_creado", usuario, f"rol {NOMBRE_ROL[rol]}", ip)
+    else:
+        historial.registrar(con, actor, "clave_cambiada", usuario, None, ip)
+        if actual != rol:
+            historial.registrar(con, actor, "rol_cambiado", usuario,
+                                f"de {NOMBRE_ROL[actual]} a {NOMBRE_ROL[rol]}", ip)
     con.commit()
     return rol
 
 
-def cambiar_rol(con: sqlite3.Connection, usuario: str, rol: str) -> None:
+def cambiar_rol(con: sqlite3.Connection, usuario: str, rol: str,
+                actor: str = "terminal", ip: str | None = None) -> None:
     usuario = usuario.strip().lower()
     rol = _rol_valido(rol)
     actual = rol_de(con, usuario)
@@ -130,15 +141,23 @@ def cambiar_rol(con: sqlite3.Connection, usuario: str, rol: str) -> None:
         raise ErrorUsuario("No existe ese usuario.")
     if actual == "dueno" and rol != "dueno" and _cantidad_duenos(con) == 1:
         raise ErrorUsuario("Es el único dueño: primero hay que crear otro.")
+    if actual == rol:
+        return
     con.execute("UPDATE usuarios SET rol = ? WHERE usuario = ?", (rol, usuario))
+    historial.registrar(con, actor, "rol_cambiado", usuario,
+                        f"de {NOMBRE_ROL[actual]} a {NOMBRE_ROL[rol]}", ip)
     con.commit()
 
 
-def borrar_usuario(con: sqlite3.Connection, usuario: str) -> bool:
+def borrar_usuario(con: sqlite3.Connection, usuario: str,
+                   actor: str = "terminal", ip: str | None = None) -> bool:
     usuario = usuario.strip().lower()
-    if rol_de(con, usuario) == "dueno" and _cantidad_duenos(con) == 1:
+    rol = rol_de(con, usuario)
+    if rol == "dueno" and _cantidad_duenos(con) == 1:
         raise ErrorUsuario("Es el único dueño: no se puede borrar.")
     cur = con.execute("DELETE FROM usuarios WHERE usuario = ?", (usuario,))
+    if cur.rowcount:
+        historial.registrar(con, actor, "usuario_borrado", usuario, f"era {NOMBRE_ROL[rol]}", ip)
     con.commit()
     return cur.rowcount > 0
 
@@ -194,9 +213,11 @@ def cerrar_sesion(con: sqlite3.Connection, token: str | None) -> None:
 
 # --- Tokens de API ------------------------------------------------------------
 
-def crear_token(con: sqlite3.Connection, nombre: str) -> str:
+def crear_token(con: sqlite3.Connection, nombre: str, actor: str = "terminal",
+                ip: str | None = None) -> str:
     token = "gp_" + secrets.token_urlsafe(32)
     con.execute("INSERT INTO tokens_api VALUES (?,?,?)", (_sha(token), nombre, _ahora().isoformat()))
+    historial.registrar(con, actor, "token_creado", nombre, f"id {_sha(token)[:8]}", ip)
     con.commit()
     return token
 
@@ -214,13 +235,19 @@ def listar_tokens(con: sqlite3.Connection) -> list[dict]:
             for r in con.execute("SELECT * FROM tokens_api ORDER BY creado")]
 
 
-def borrar_token(con: sqlite3.Connection, id_: str) -> bool:
+def borrar_token(con: sqlite3.Connection, id_: str, actor: str = "terminal",
+                 ip: str | None = None) -> bool:
     """Borra por los primeros caracteres del hash, como los muestra `listar_tokens`."""
-    if len(id_) < 8:
+    if len(id_) < 8 or not re.fullmatch(r"[0-9a-f]+", id_):
         return False
-    cur = con.execute("DELETE FROM tokens_api WHERE token_hash LIKE ?", (id_ + "%",))
+    filas = con.execute("SELECT token_hash, nombre FROM tokens_api WHERE token_hash LIKE ?",
+                        (id_ + "%",)).fetchall()
+    if len(filas) != 1:  # ninguno, o el id es ambiguo
+        return False
+    con.execute("DELETE FROM tokens_api WHERE token_hash = ?", (filas[0]["token_hash"],))
+    historial.registrar(con, actor, "token_revocado", filas[0]["nombre"], f"id {id_[:8]}", ip)
     con.commit()
-    return cur.rowcount > 0
+    return True
 
 
 # --- Bloqueo por intentos fallidos ----------------------------------------------

@@ -98,6 +98,10 @@
   .cobro label { display: grid; font-size: 12px; color: var(--muted); gap: 3px; }
   .cobro select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
   .msg { font-size: 13px; }
+  .integridad { font-size: 13px; border-radius: 20px; padding: 3px 10px; }
+  .integridad.ok { background: #e7f4ec; color: var(--ok); }
+  .integridad.mal { background: #fde8e8; color: var(--alta); font-weight: 650; }
+  tr.fallido td { color: var(--alta); }
   .ayuda { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
   .token { font-family: ui-monospace, monospace; background: #fff7e6; border: 1px solid #f0d9a8;
            padding: 4px 8px; border-radius: 6px; user-select: all; word-break: break-all; }
@@ -178,6 +182,13 @@
       <button>Crear token</button>
       <span class="msg" id="msg-token"></span>
     </form>
+
+    <h2>Historial de usuarios y accesos</h2>
+    <div class="filtros">
+      <label><input type="checkbox" id="ver-ingresos" checked>Mostrar ingresos al panel</label>
+      <span id="integridad"></span>
+    </div>
+    <div style="overflow-x:auto"><table id="tabla-historial"></table></div>
   </section>
 </main>
 <dialog id="visor" onclick="this.close()"><img alt=""></dialog>
@@ -354,6 +365,7 @@ function avisar(sel, texto, ok) { $(sel).textContent = texto; $(sel).style.color
 async function cargarAdmin() {
   const [usuarios, tokens] = await Promise.all([api("/api/usuarios").then((r) => r.json()),
                                                 api("/api/tokens").then((r) => r.json())]);
+  cargarHistorial();
   $("#tabla-usuarios").innerHTML = `<thead><tr><th>Usuario</th><th>Rol</th><th>Último ingreso</th><th></th></tr></thead><tbody>` +
     usuarios.map((u) => `<tr><td>${esc(u.usuario)}</td>
       <td><select data-u="${esc(u.usuario)}">${["dueno", "encargado"].map((r) =>
@@ -382,6 +394,30 @@ async function cargarAdmin() {
     cargarAdmin();
   });
 }
+const ACCIONES = {
+  usuario_creado: "Creó el usuario", usuario_borrado: "Borró el usuario", rol_cambiado: "Cambió el rol de",
+  clave_cambiada: "Cambió la clave de", token_creado: "Creó el token", token_revocado: "Revocó el token",
+  ingreso: "Entró al panel", ingreso_fallido: "Intento de ingreso fallido",
+};
+async function cargarHistorial() {
+  const j = await (await api(`/api/historial?ingresos=${$("#ver-ingresos").checked}`)).json();
+  const v = j.integridad;
+  $("#integridad").className = "integridad " + (v.integro ? "ok" : "mal");
+  $("#integridad").textContent = v.integro
+    ? `✓ Íntegro: ${v.registros} registros sin modificaciones`
+    : `⚠ El historial fue modificado fuera del sistema (a partir del registro #${v.roto_en})`;
+  $("#tabla-historial").innerHTML = j.registros.length ? `<thead><tr><th>Fecha y hora</th><th>Quién</th>
+    <th>Qué hizo</th><th>Detalle</th><th>IP</th></tr></thead><tbody>` +
+    j.registros.map((r) => {
+      const propio = (r.accion === "ingreso" || r.accion === "ingreso_fallido");
+      const que = `${ACCIONES[r.accion] || r.accion}${!propio && r.objetivo ? ` <b>${esc(r.objetivo)}</b>` : ""}`;
+      return `<tr class="${r.accion === "ingreso_fallido" ? "fallido" : ""}"><td>${r.hora.slice(0, 16).replace("T", " ")}</td>
+        <td>${esc(r.actor)}</td><td>${que}</td><td class="nota">${esc(r.detalle || "")}</td><td class="nota">${esc(r.ip || "")}</td></tr>`;
+    }).join("") + "</tbody>"
+    : '<tbody><tr><td class="vacio">Todavía no hay registros.</td></tr></tbody>';
+}
+$("#ver-ingresos").onchange = cargarHistorial;
+
 $("#form-usuario").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);

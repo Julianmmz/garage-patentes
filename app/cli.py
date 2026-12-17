@@ -154,6 +154,21 @@ def _token(args) -> None:
                 print(f"{t['id']}  {t['nombre']:20} creado {t['creado'][:16]}")
 
 
+def _historial(args) -> None:
+    from . import historial
+
+    with sesion(CONFIG.db) as con:
+        for r in reversed(historial.listar(con, args.limite, not args.sin_ingresos)):
+            print(f"{r['hora'].replace('T', ' ')}  {r['actor']:12} {r['accion']:16} "
+                  f"{r['objetivo'] or '':14} {r['detalle'] or ''}  {r['ip'] or ''}".rstrip())
+        v = historial.verificar(con)
+    if v["integro"]:
+        print(f"\nHistorial íntegro ({v['registros']} registros).")
+    else:
+        raise SystemExit(f"\nATENCIÓN: el historial fue modificado. La cadena se rompe en el registro "
+                         f"#{v['roto_en']}.")
+
+
 def _demo(args) -> None:
     from demo.generar_demo import generar
 
@@ -225,6 +240,11 @@ def main() -> None:
     s.add_argument("accion", choices=["crear", "listar", "borrar"])
     s.add_argument("nombre", nargs="?", help="al crear: un nombre (p. ej. caja); al borrar: el id")
     s.set_defaults(fn=_token)
+
+    s = sub.add_parser("historial", help="cambios de usuarios, tokens e ingresos al panel")
+    s.add_argument("--limite", type=int, default=50)
+    s.add_argument("--sin-ingresos", action="store_true", help="solo cambios, sin los ingresos")
+    s.set_defaults(fn=_historial)
 
     s = sub.add_parser("demo", help="turno simulado de punta a punta")
     s.add_argument("--puerto", type=int, default=8000)
