@@ -7,14 +7,15 @@ La idea es que lo que ya se subió no se pueda cambiar desde el garage:
 
 - Cada archivo se sube con "If-None-Match: *": si ya existe en la nube, el
   servidor lo rechaza. El sistema nunca pisa ni borra nada de lo que subió.
-- El historial se sube en tandas nuevas (`historial/0000000001-0000000050.jsonl`),
-  nunca reescribiendo una anterior.
+- El historial, las pasadas, los cobros y los cortes de cámara se suben en tandas
+  nuevas (`cobros/2026-12-18/0000000001-0000000050.jsonl`), nunca reescribiendo
+  una anterior.
 - Con una clave de acceso que no pueda borrar (y, mejor, con bloqueo de objetos
   en el bucket), quien tenga la computadora del garage tampoco puede borrar la copia.
 
 `verificar` compara la copia con la base y las fotos de acá: encuentra lo que se
-borró o se cambió en el garage después de subirse, que es justo lo que la cadena
-de hashes del historial no puede detectar por sí sola.
+borró o se cambió en el garage después de subirse (un cobro, una pasada, una
+foto, un registro del historial aunque se hayan rehecho los hashes).
 """
 
 from __future__ import annotations
@@ -25,7 +26,9 @@ import json
 import logging
 import sqlite3
 import threading
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -33,7 +36,36 @@ from . import historial
 from .config import CONFIG, Config
 
 log = logging.getLogger("garage.nube")
-TANDA_HISTORIAL = 500
+TANDA = 500   # filas por archivo como máximo
+
+
+def _f(hora: str) -> str:
+    return hora[:16].replace("T", " ")
+
+
+@dataclass(frozen=True)
+class Tabla:
+    """Una tabla que se copia. Las filas solo se agregan: nunca se editan ni se
+    borran desde el sistema, así que cualquier diferencia con la copia es un
+    cambio hecho por fuera."""
+    nombre: str                       # carpeta en la nube y nombre en los resultados
+    tabla: str
+    columnas: tuple[str, ...]
+    resumen: Callable[[dict], str]    # cómo mostrar una fila a una persona
+
+
+TABLAS = (
+    Tabla("historial", "historial", ("id", "hora", "actor", "accion", "objetivo", "detalle", "ip", "hash"),
+          lambda r: f"{_f(r['hora'])} {r['actor']}: {r['accion']} {r['objetivo'] or ''}".strip()),
+    Tabla("pasadas", "pasadas", ("id", "camara", "inicio", "fin", "patente", "confianza", "lecturas",
+                                 "foto", "recorte"),
+          lambda r: f"{_f(r['inicio'])} {r['camara']} {r['patente']}"),
+    Tabla("cobros", "cobros", ("id", "hora", "patente", "monto", "medio", "operador", "cargado_por"),
+          lambda r: f"{_f(r['hora'])} {r['patente']} ${r['monto']:,}".replace(",", ".")
+          + f" (cargó {r['cargado_por'] or '?'})"),
+    Tabla("cortes", "cortes_camara", ("id", "camara", "desde", "hasta", "tipo"),
+          lambda r: f"{r['camara']} {r['tipo'].replace('_', ' ')} de {_f(r['desde'])} a {r['hasta'][11:16]}"),
+)
 
 
 class Destino(Protocol):
@@ -162,11 +194,11 @@ def _fotos_locales(cfg: Config) -> list[Path]:
 
 def pendientes(con: sqlite3.Connection, cfg: Config = CONFIG) -> dict:
     subidas = {r[0] for r in con.execute("SELECT clave FROM nube_subidos")}
-    hasta = int(_leer_estado(con, "historial_hasta") or 0)
-    return {
-        "fotos": sum(1 for p in _fotos_locales(cfg) if f"fotos/{p.name}" not in subidas),
-        "historial": con.execute("SELECT COUNT(*) FROM historial WHERE id > ?", (hasta,)).fetchone()[0],
-    }
+    res = {"fotos": sum(1 for p in _fotos_locales(cfg) if f"fotos/{p.name}" not in subidas)}
+    for t in TABLAS:
+        hasta = int(_leer_estado(con, f"{t.nombre}_hasta") or 0)
+        res[t.nombre] = con.execute(f"SELECT COUNT(*) FROM {t.tabla} WHERE id > ?", (hasta,)).fetchone()[0]
+    return res
 
 
 def estado(con: sqlite3.Connection, cfg: Config = CONFIG) -> dict:
@@ -188,22 +220,23 @@ def estado(con: sqlite3.Connection, cfg: Config = CONFIG) -> dict:
 
 # --- Subida -------------------------------------------------------------------
 
-def _subir_historial(con: sqlite3.Connection, destino: Destino) -> int:
+def _subir_tabla(con: sqlite3.Connection, destino: Destino, t: Tabla) -> int:
     subidos = 0
     while True:
-        hasta = int(_leer_estado(con, "historial_hasta") or 0)
+        hasta = int(_leer_estado(con, f"{t.nombre}_hasta") or 0)
         filas = [dict(r) for r in con.execute(
-            "SELECT id, hora, actor, accion, objetivo, detalle, ip, hash FROM historial "
-            "WHERE id > ? ORDER BY id LIMIT ?", (hasta, TANDA_HISTORIAL))]
+            f"SELECT {', '.join(t.columnas)} FROM {t.tabla} WHERE id > ? ORDER BY id LIMIT ?",
+            (hasta, TANDA))]
         if not filas:
             return subidos
-        clave = f"historial/{filas[0]['id']:010d}-{filas[-1]['id']:010d}.jsonl"
+        # La fecha de subida en la ruta permite verificar solo lo de los últimos días.
+        clave = f"{t.nombre}/{date.today().isoformat()}/{filas[0]['id']:010d}-{filas[-1]['id']:010d}.jsonl"
         datos = "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in filas).encode()
         if not destino.subir(clave, datos):
             # Ya estaba (se subió y se cortó antes de anotarlo). No se pisa:
             # si no coincide con la base, `verificar` lo va a mostrar.
             log.warning("%s ya estaba en la nube", clave)
-        _guardar_estado(con, "historial_hasta", str(filas[-1]["id"]))
+        _guardar_estado(con, f"{t.nombre}_hasta", str(filas[-1]["id"]))
         con.commit()
         subidos += len(filas)
 
@@ -226,11 +259,13 @@ def _subir_fotos(con: sqlite3.Connection, destino: Destino, cfg: Config) -> int:
 
 
 def sincronizar(con: sqlite3.Connection, destino: Destino, cfg: Config = CONFIG) -> dict:
-    """Sube lo que falta. Si algo falla, lo anota en el estado y lo relanza."""
+    """Sube lo que falta. Si algo falla, lo anota en el estado y lo relanza.
+    Devuelve cuánto subió de cada cosa: {'historial': n, 'pasadas': n, ..., 'fotos': n}."""
     _guardar_estado(con, "ultimo_intento", _ahora())
     con.commit()
     try:
-        res = {"historial": _subir_historial(con, destino), "fotos": _subir_fotos(con, destino, cfg)}
+        res = {t.nombre: _subir_tabla(con, destino, t) for t in TABLAS}
+        res["fotos"] = _subir_fotos(con, destino, cfg)
     except Exception as e:
         con.rollback()
         _guardar_estado(con, "ultimo_error", f"{_ahora()}: {type(e).__name__}: {e}"[:500])
@@ -240,6 +275,14 @@ def sincronizar(con: sqlite3.Connection, destino: Destino, cfg: Config = CONFIG)
     _guardar_estado(con, "ultimo_error", None)
     con.commit()
     return res
+
+
+def describir(cantidades: dict) -> str:
+    nombres = {"pasadas": ("pasada", "pasadas"), "cobros": ("cobro", "cobros"),
+               "cortes": ("corte de cámara", "cortes de cámara"), "fotos": ("foto", "fotos"),
+               "historial": ("registro del historial", "registros del historial")}
+    partes = [f"{n} {nombres[k][n != 1]}" for k, n in cantidades.items() if n]
+    return ", ".join(partes) or "nada"
 
 
 def seguir(cfg: Config = CONFIG, parar: threading.Event | None = None) -> None:
@@ -255,8 +298,8 @@ def seguir(cfg: Config = CONFIG, parar: threading.Event | None = None) -> None:
         try:
             with sesion(cfg.db) as con:
                 res = sincronizar(con, destino, cfg)
-            if res["fotos"] or res["historial"]:
-                log.info("Copia: %s fotos y %s registros del historial", res["fotos"], res["historial"])
+            if any(res.values()):
+                log.info("Copia: %s", describir(res))
         except Exception as e:  # sin internet, credenciales vencidas...: se reintenta
             log.warning("No se pudo hacer la copia: %s", e)
         parar.wait(cfg.nube_cada)
@@ -264,39 +307,87 @@ def seguir(cfg: Config = CONFIG, parar: threading.Event | None = None) -> None:
 
 # --- Verificación -------------------------------------------------------------
 
-def verificar(con: sqlite3.Connection, destino: Destino, cfg: Config = CONFIG,
-              recuperar_fotos: bool = False) -> dict:
-    """Compara la copia con lo que hay en el garage.
+def _en_ventana(clave: str, desde: str | None) -> bool:
+    """Las tandas llevan la fecha de subida en la ruta; las que no (versiones
+    anteriores) se revisan siempre."""
+    if desde is None:
+        return True
+    partes = clave.split("/")
+    return len(partes) < 3 or partes[1] >= desde
 
-    - historial_borrado / historial_distinto: registros que están en la nube y
-      en la base faltan o tienen otro contenido.
-    - historial_nube_integro: la cadena de hashes de la copia está bien.
-    - fotos_borradas / fotos_distintas: fotos subidas que acá ya no están o
-      cambiaron. Con `recuperar_fotos`, se bajan de la nube.
-    """
+
+def _comparar(con: sqlite3.Connection, destino: Destino, t: Tabla, desde: str | None) -> tuple[dict, dict]:
     nube: dict[int, dict] = {}
     conflictos = []
-    for clave in sorted(destino.listar("historial/")):
+    for clave in sorted(destino.listar(f"{t.nombre}/")):
+        if not _en_ventana(clave, desde):
+            continue
         for linea in destino.leer(clave).decode().splitlines():
             r = json.loads(linea)
             if r["id"] in nube and nube[r["id"]] != r:
                 conflictos.append(r["id"])
             nube.setdefault(r["id"], r)
 
-    roto_en, previo = None, historial._INICIO
-    for esperado, id_ in enumerate(sorted(nube), start=1):
+    locales = {}
+    if nube:
+        locales = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT {', '.join(t.columnas)} FROM {t.tabla} WHERE id BETWEEN ? AND ?",
+            (min(nube), max(nube)))}
+    borrados, distintos = [], []
+    for id_ in sorted(nube):
         r = nube[id_]
-        if id_ != esperado or historial._hash(previo, r["hora"], r["actor"], r["accion"], r["objetivo"],
-                                              r["detalle"], r["ip"]) != r["hash"]:
-            roto_en = id_
-            break
-        previo = r["hash"]
+        local = locales.get(id_)
+        if local is None:
+            borrados.append({"id": id_, "nube": t.resumen(r)})
+        elif {c: local[c] for c in t.columnas} != {c: r.get(c) for c in t.columnas}:
+            distintos.append({"id": id_, "nube": t.resumen(r), "garage": t.resumen(local)})
+    return {"en_nube": len(nube), "borrados": borrados, "distintos": distintos,
+            "conflictos": sorted(set(conflictos))}, nube
 
-    locales = {r["id"]: r["hash"] for r in con.execute("SELECT id, hash FROM historial")}
-    borrados = sorted(i for i in nube if i not in locales)
-    distintos = sorted(i for i in nube if i in locales and locales[i] != nube[i]["hash"])
 
-    fotos_nube = destino.listar("fotos/")
+def _cadena_rota_en(nube: dict[int, dict], completa: bool) -> int | None:
+    """Revisa la cadena de hashes de la copia del historial. Si solo se miran los
+    últimos días, el primer registro no se puede comprobar (falta el anterior)."""
+    ids = sorted(nube)
+    for i, id_ in enumerate(ids):
+        r = nube[id_]
+        if i == 0:
+            if id_ == 1:
+                previo = historial._INICIO
+            elif completa:
+                return id_
+            else:
+                continue
+        elif id_ != ids[i - 1] + 1:
+            return id_
+        else:
+            previo = nube[ids[i - 1]]["hash"]
+        if historial._hash(previo, r["hora"], r["actor"], r["accion"], r["objetivo"],
+                           r["detalle"], r["ip"]) != r["hash"]:
+            return id_
+    return None
+
+
+def verificar(con: sqlite3.Connection, destino: Destino, cfg: Config = CONFIG,
+              recuperar_fotos: bool = False, dias: int | None = None) -> dict:
+    """Compara la copia con lo que hay en el garage.
+
+    - tablas[nombre]: filas que están en la nube y en la base faltan (`borrados`)
+      o tienen otro contenido (`distintos`), con cómo eran en la copia.
+    - historial_nube_integro: la cadena de hashes de la copia está bien.
+    - fotos_borradas / fotos_distintas: fotos subidas que acá ya no están o
+      cambiaron. Con `recuperar_fotos`, se bajan de la nube.
+    - dias: revisar solo lo subido en los últimos `dias` días (más rápido).
+    """
+    desde = None if dias is None else (date.today() - timedelta(days=dias)).isoformat()
+    tablas, rotos = {}, None
+    for t in TABLAS:
+        tablas[t.nombre], filas = _comparar(con, destino, t, desde)
+        if t.nombre == "historial":
+            rotos = _cadena_rota_en(filas, completa=desde is None)
+
+    fotos_nube = {c: m for c, m in destino.listar("fotos/").items()
+                  if desde is None or not c[6:14].isdigit() or c[6:14] >= desde.replace("-", "")}
     fotos_borradas, fotos_distintas, recuperadas = [], [], 0
     for clave, md5 in sorted(fotos_nube.items()):
         local = cfg.fotos / clave.removeprefix("fotos/")
@@ -311,15 +402,15 @@ def verificar(con: sqlite3.Connection, destino: Destino, cfg: Config = CONFIG,
             local.write_bytes(destino.leer(clave))
             recuperadas += 1
 
-    ok = not (conflictos or roto_en or borrados or distintos or fotos_borradas or fotos_distintas)
+    integro = rotos is None and not tablas["historial"]["conflictos"]
+    ok = integro and not (fotos_borradas or fotos_distintas) and not any(
+        x["borrados"] or x["distintos"] or x["conflictos"] for x in tablas.values())
     return {
         "ok": ok,
-        "historial_en_nube": len(nube),
-        "historial_nube_integro": roto_en is None and not conflictos,
-        "historial_nube_roto_en": roto_en,
-        "historial_conflictos": conflictos,
-        "historial_borrado": borrados,
-        "historial_distinto": distintos,
+        "desde": desde,
+        "tablas": tablas,
+        "historial_nube_integro": integro,
+        "historial_nube_roto_en": rotos,
         "fotos_en_nube": len(fotos_nube),
         "fotos_borradas": fotos_borradas,
         "fotos_distintas": fotos_distintas,

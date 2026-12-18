@@ -339,13 +339,14 @@ def api_nube(_: dict = Depends(requiere("administrar")), con=Depends(_con)):
 
 
 @app.get("/api/nube/verificar")
-def api_nube_verificar(_: dict = Depends(requiere("administrar")), con=Depends(_con)):
+def api_nube_verificar(dias: int | None = Query(None, ge=1, le=3650),
+                       _: dict = Depends(requiere("administrar")), con=Depends(_con)):
     """Compara con la copia (solo lee: no recupera fotos; eso, desde la terminal)."""
     destino = nube.destino_configurado(CONFIG)
     if destino is None:
         raise HTTPException(409, "No hay copia en la nube configurada.")
     try:
-        return nube.verificar(con, destino, CONFIG)
+        return nube.verificar(con, destino, CONFIG, dias=dias)
     except Exception as e:
         log.warning("No se pudo verificar la copia: %s", e)
         raise HTTPException(502, "No se pudo leer la copia en la nube. Probá más tarde.")

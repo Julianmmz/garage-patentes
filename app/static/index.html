@@ -193,6 +193,9 @@
     <h2>Copia fuera del garage</h2>
     <div class="filtros">
       <span id="nube-estado"></span>
+      <select id="nube-dias" hidden>
+        <option value="7">Últimos 7 días</option><option value="31" selected>Últimos 31 días</option><option value="">Todo</option>
+      </select>
       <button id="nube-verificar" hidden>Comparar con la copia</button>
     </div>
     <ul id="nube-resultado" class="nota"></ul>
@@ -427,17 +430,22 @@ async function cargarHistorial() {
 $("#ver-ingresos").onchange = cargarHistorial;
 
 const fecha = (t) => t ? t.slice(0, 16).replace("T", " ") : "nunca";
+const COPIA = { pasadas: ["pasada", "pasadas", "Pasadas"], cobros: ["cobro", "cobros", "Cobros"],
+                cortes: ["corte de cámara", "cortes de cámara", "Cortes de cámara"],
+                historial: ["registro del historial", "registros del historial", "Registros del historial"],
+                fotos: ["foto", "fotos", "Fotos"] };
+const cantidades = (c) => Object.entries(c).filter(([, n]) => n)
+  .map(([k, n]) => `${n} ${COPIA[k][n === 1 ? 0 : 1]}`).join(", ") || "nada";
 async function cargarNube() {
   const e = await (await api("/api/nube")).json();
   const el = $("#nube-estado");
-  $("#nube-verificar").hidden = !e.configurada;
+  $("#nube-verificar").hidden = $("#nube-dias").hidden = !e.configurada;
   if (!e.configurada) {
     el.className = "integridad mal";
-    el.textContent = "⚠ No hay copia configurada: las fotos y el historial están solo en esta computadora.";
+    el.textContent = "⚠ No hay copia configurada: las pasadas, los cobros, las fotos y el historial están solo en esta computadora.";
     return;
   }
-  const p = e.pendientes;
-  const falta = p.fotos || p.historial ? ` · pendientes: ${p.fotos} fotos, ${p.historial} registros` : "";
+  const falta = Object.values(e.pendientes).some((n) => n) ? ` · pendiente: ${cantidades(e.pendientes)}` : "";
   el.className = "integridad " + (e.atrasada ? "mal" : "ok");
   el.textContent = (e.atrasada ? `⚠ Sin copia desde ${fecha(e.ultima_ok)}` : `✓ Última copia: ${fecha(e.ultima_ok)}`)
     + ` en ${e.destino}${falta}` + (e.ultimo_error ? ` · último error: ${e.ultimo_error}` : "");
@@ -446,19 +454,30 @@ $("#nube-verificar").onclick = async () => {
   const ul = $("#nube-resultado");
   ul.innerHTML = "<li>Comparando...</li>";
   try {
-    const v = await (await api("/api/nube/verificar")).json();
-    if (v.detail) throw new Error(v.detail);
+    const dias = $("#nube-dias").value;
+    const v = await (await api("/api/nube/verificar" + (dias ? `?dias=${dias}` : ""))).json();
+    if (v.detail) throw new Error(typeof v.detail === "string" ? v.detail : "Error");
     const lista = (xs) => esc(xs.slice(0, 15).join(", ")) + (xs.length > 15 ? ` y ${xs.length - 15} más` : "");
+    const filas = (xs, f) => "<ul>" + xs.slice(0, 20).map((x) => `<li>${f(x)}</li>`).join("")
+      + (xs.length > 20 ? `<li>y ${xs.length - 20} más</li>` : "") + "</ul>";
     const items = [];
     if (!v.historial_nube_integro) items.push(`La copia del historial está rota desde el registro #${v.historial_nube_roto_en}.`);
-    if (v.historial_borrado.length) items.push(`Registros del historial borrados en el garage: #${v.historial_borrado.join(", #")}`);
-    if (v.historial_distinto.length) items.push(`Registros del historial cambiados en el garage: #${v.historial_distinto.join(", #")}`);
+    for (const [k, t] of Object.entries(v.tablas)) {
+      if (t.conflictos.length) items.push(`${COPIA[k][2]} con dos versiones en la nube: #${t.conflictos.join(", #")}`);
+      if (t.borrados.length) items.push(`${COPIA[k][2]} ${k === "pasadas" ? "borradas" : "borrados"} en el garage (${t.borrados.length}). Así estaban en la copia:`
+        + filas(t.borrados, (x) => `#${x.id} ${esc(x.nube)}`));
+      if (t.distintos.length) items.push(`${COPIA[k][2]} ${k === "pasadas" ? "cambiadas" : "cambiados"} en el garage (${t.distintos.length}):`
+        + filas(t.distintos, (x) => `#${x.id} en la copia: <b>${esc(x.nube)}</b> · en el garage: ${esc(x.garage)}`));
+    }
     if (v.fotos_borradas.length) items.push(`${v.fotos_borradas.length} fotos borradas en el garage: ${lista(v.fotos_borradas)}`);
     if (v.fotos_distintas.length) items.push(`${v.fotos_distintas.length} fotos cambiadas en el garage: ${lista(v.fotos_distintas)}`);
+    const en = Object.fromEntries(Object.entries(v.tablas).map(([k, t]) => [k, t.en_nube]));
+    en.fotos = v.fotos_en_nube;
     ul.innerHTML = v.ok
-      ? `<li style="color:var(--ok)">✓ Coincide con la copia: ${v.historial_en_nube} registros y ${v.fotos_en_nube} fotos.</li>`
+      ? `<li style="color:var(--ok)">✓ Coincide con la copia: ${cantidades(en)}.</li>`
       : items.map((t) => `<li style="color:var(--alta)">⚠ ${t}</li>`).join("")
-        + "<li>Las fotos se recuperan desde la terminal: <code>python -m app.cli nube verificar --recuperar-fotos</code></li>";
+        + (v.fotos_borradas.length || v.fotos_distintas.length
+          ? "<li>Las fotos se recuperan desde la terminal: <code>python -m app.cli nube verificar --recuperar-fotos</code></li>" : "");
   } catch (e) { ul.innerHTML = `<li style="color:var(--alta)">${esc(e.message)}</li>`; }
 };
 

@@ -197,25 +197,34 @@ def _nube(args) -> None:
     with sesion(CONFIG.db) as con:
         if args.accion == "subir":
             r = nube.sincronizar(con, destino)
-            print(f"Subidas a {destino.nombre}: {r['fotos']} fotos y {r['historial']} registros del historial.")
+            print(f"Subido a {destino.nombre}: {nube.describir(r)}.")
         elif args.accion == "estado":
             e = nube.estado(con)
             print(f"Destino: {e['destino']}")
             print(f"Última copia completa: {e['ultima_ok'] or 'nunca'}")
             if e["ultimo_error"]:
                 print(f"Último error: {e['ultimo_error']}")
-            print(f"Pendientes: {e['pendientes']['fotos']} fotos y "
-                  f"{e['pendientes']['historial']} registros del historial")
+            print(f"Pendientes: {nube.describir(e['pendientes'])}")
         else:
-            v = nube.verificar(con, destino, recuperar_fotos=args.recuperar_fotos)
-            print(f"En la nube: {v['historial_en_nube']} registros del historial y {v['fotos_en_nube']} fotos.")
+            v = nube.verificar(con, destino, recuperar_fotos=args.recuperar_fotos, dias=args.dias)
+            en_nube = {k: t["en_nube"] for k, t in v["tablas"].items()} | {"fotos": v["fotos_en_nube"]}
+            desde = f" (subido desde el {v['desde']})" if v["desde"] else ""
+            print(f"En la nube{desde}: {nube.describir(en_nube)}.")
             if not v["historial_nube_integro"]:
-                print(f"La copia del historial está rota desde el registro #{v['historial_nube_roto_en']} "
-                      f"(conflictos: {v['historial_conflictos'] or 'ninguno'}).")
-            if v["historial_borrado"]:
-                print(f"Registros del historial borrados en el garage: {v['historial_borrado']}")
-            if v["historial_distinto"]:
-                print(f"Registros del historial cambiados en el garage: {v['historial_distinto']}")
+                print(f"La copia del historial está rota desde el registro #{v['historial_nube_roto_en']}.")
+            nombres = {"historial": "Registros del historial", "pasadas": "Pasadas",
+                       "cobros": "Cobros", "cortes": "Cortes de cámara"}
+            for k, t in v["tablas"].items():
+                if t["conflictos"]:
+                    print(f"{nombres[k]} con dos versiones distintas en la nube: {t['conflictos']}")
+                if t["borrados"]:
+                    print(f"{nombres[k]} {'borradas' if k == 'pasadas' else 'borrados'} en el garage ({len(t['borrados'])}):")
+                    for x in t["borrados"][:20]:
+                        print(f"  #{x['id']}  {x['nube']}")
+                if t["distintos"]:
+                    print(f"{nombres[k]} {'cambiadas' if k == 'pasadas' else 'cambiados'} en el garage ({len(t['distintos'])}):")
+                    for x in t["distintos"][:20]:
+                        print(f"  #{x['id']}  en la copia: {x['nube']}  ·  en el garage: {x['garage']}")
             if v["fotos_borradas"]:
                 print(f"Fotos borradas en el garage ({len(v['fotos_borradas'])}): "
                       + ", ".join(v["fotos_borradas"][:20]))
@@ -313,6 +322,7 @@ def main() -> None:
     s.add_argument("--seguir", action="store_true", help="al subir: repetir cada GARAGE_NUBE_CADA segundos")
     s.add_argument("--recuperar-fotos", action="store_true",
                    help="al verificar: bajar de la nube las fotos borradas o cambiadas")
+    s.add_argument("--dias", type=int, help="al verificar: solo lo subido en los últimos N días")
     s.set_defaults(fn=_nube)
 
     s = sub.add_parser("demo", help="turno simulado de punta a punta")

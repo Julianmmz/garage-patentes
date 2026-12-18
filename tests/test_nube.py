@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from datetime import date
 
 import boto3
 import pytest
@@ -8,6 +9,7 @@ from moto import mock_aws
 
 from app import api, auth, historial, nube
 from app.config import CONFIG
+from app.datos import registrar_cobro
 from app.db import sesion
 
 CSRF = {"X-Garage": "1"}
@@ -29,7 +31,23 @@ def cfg(tmp_path, monkeypatch):
         auth.crear_usuario(con, "duena", CLAVE)
         auth.crear_usuario(con, "pedro", CLAVE)
         auth.crear_usuario(con, "laura", CLAVE)
+        con.execute("INSERT INTO pasadas (camara, inicio, fin, patente, confianza, lecturas, foto) "
+                    "VALUES ('entrada', '2026-12-17T21:05:00', '2026-12-17T21:05:03', 'AB123CD', 0.93, '[]', 'b.jpg')")
+        con.execute("INSERT INTO pasadas (camara, inicio, fin, patente, confianza, lecturas) "
+                    "VALUES ('salida', '2026-12-17T23:40:00', '2026-12-17T23:40:02', 'AB123CD', 0.91, '[]')")
+        registrar_cobro(con, "2026-12-17T23:41:00", "AB123CD", 9000, "efectivo", "Juan", "pedro")
+        con.execute("INSERT INTO cortes_camara (camara, desde, hasta, tipo) "
+                    "VALUES ('salida', '2026-12-17T02:10:00', '2026-12-17T02:40:00', 'tapada')")
     return c
+
+
+TODO = {"historial": 3, "pasadas": 2, "cobros": 1, "cortes": 1, "fotos": 3}
+NADA = dict.fromkeys(TODO, 0)
+
+
+def problemas(v):
+    return {k: (len(t["borrados"]), len(t["distintos"])) for k, t in v["tablas"].items()
+            if t["borrados"] or t["distintos"]}
 
 
 def subir(cfg, destino=None):
@@ -43,17 +61,21 @@ def verificar(cfg, destino=None, **kw):
 
 
 def test_sube_fotos_e_historial_una_sola_vez(cfg, tmp_path):
-    assert subir(cfg) == {"historial": 3, "fotos": 3}
+    assert subir(cfg) == TODO
     assert sorted(p.name for p in (tmp_path / "nube" / "fotos").iterdir()) == ["a.jpg", "b.jpg", "b_patente.jpg"]
-    assert subir(cfg) == {"historial": 0, "fotos": 0}
+    assert subir(cfg) == NADA
 
     with sesion(cfg.db) as con:
         auth.borrar_usuario(con, "pedro", actor="duena")
         con.commit()
     (cfg.fotos / "d.jpg").write_bytes(b"nueva")
-    assert subir(cfg) == {"historial": 1, "fotos": 1}
-    tandas = sorted(p.name for p in (tmp_path / "nube" / "historial").iterdir())
+    assert subir(cfg) == NADA | {"historial": 1, "fotos": 1}
+    hoy = date.today().isoformat()
+    tandas = sorted(p.name for p in (tmp_path / "nube" / "historial" / hoy).iterdir())
     assert tandas == ["0000000001-0000000003.jsonl", "0000000004-0000000004.jsonl"]
+    cobros = (tmp_path / "nube" / "cobros" / hoy / "0000000001-0000000001.jsonl").read_text()
+    assert json.loads(cobros) == {"id": 1, "hora": "2026-12-17T23:41:00", "patente": "AB123CD", "monto": 9000,
+                                  "medio": "efectivo", "operador": "Juan", "cargado_por": "pedro"}
     assert verificar(cfg)["ok"]
 
 
@@ -90,7 +112,7 @@ def test_detecta_lo_que_la_cadena_sola_no_ve(cfg):
     with sesion(cfg.db) as con:
         con.execute("DELETE FROM historial WHERE id = 3")
         assert historial.verificar(con)["integro"]          # la cadena local no se entera
-    assert verificar(cfg)["historial_borrado"] == [3]
+    assert [x["id"] for x in verificar(cfg)["tablas"]["historial"]["borrados"]] == [3]
 
     with sesion(cfg.db) as con:
         # Alguien cambia el registro 2 y recalcula todos los hashes.
@@ -101,14 +123,14 @@ def test_detecta_lo_que_la_cadena_sola_no_ve(cfg):
             con.execute("UPDATE historial SET hash = ? WHERE id = ?", (h, r["id"]))
             previo = h
         assert historial.verificar(con)["integro"]
-    v = verificar(cfg)
-    assert v["historial_distinto"] == [2] and v["historial_borrado"] == [3]
-    assert v["historial_nube_integro"]
+    h = verificar(cfg)["tablas"]["historial"]
+    assert [x["id"] for x in h["distintos"]] == [2] and [x["id"] for x in h["borrados"]] == [3]
+    assert verificar(cfg)["historial_nube_integro"]
 
 
 def test_detecta_copia_del_historial_alterada(cfg, tmp_path):
     subir(cfg)
-    tanda = next((tmp_path / "nube" / "historial").iterdir())
+    tanda = next((tmp_path / "nube" / "historial").rglob("*.jsonl"))
     filas = [json.loads(l) for l in tanda.read_text().splitlines()]
     filas[1]["actor"] = "otro"
     tanda.write_text("".join(json.dumps(f) + "\n" for f in filas))
@@ -126,13 +148,13 @@ def test_un_error_queda_anotado(cfg):
     with sesion(cfg.db) as con:
         e = nube.estado(con, cfg)
     assert "sin conexión" in e["ultimo_error"] and e["ultima_ok"] is None and e["atrasada"]
-    assert e["pendientes"] == {"fotos": 3, "historial": 3}
+    assert e["pendientes"] == TODO
 
     subir(cfg)
     with sesion(cfg.db) as con:
         e = nube.estado(con, cfg)
     assert e["ultimo_error"] is None and not e["atrasada"]
-    assert e["pendientes"] == {"fotos": 0, "historial": 0}
+    assert e["pendientes"] == NADA
 
 
 def test_s3(cfg, monkeypatch):
@@ -141,17 +163,26 @@ def test_s3(cfg, monkeypatch):
     with mock_aws():
         boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="garage-copia")
         c = replace(cfg, nube_bucket="garage-copia", nube_region="us-east-1", nube_carpeta="")
-        assert subir(c) == {"historial": 3, "fotos": 3}
+        assert subir(c) == TODO
         s3 = boto3.client("s3", region_name="us-east-1")
         claves = sorted(o["Key"] for o in s3.list_objects_v2(Bucket="garage-copia")["Contents"])
-        assert claves == ["garage/fotos/a.jpg", "garage/fotos/b.jpg", "garage/fotos/b_patente.jpg",
-                          "garage/historial/0000000001-0000000003.jsonl"]
+        hoy = date.today().isoformat()
+        assert claves == ["garage/cobros/" + hoy + "/0000000001-0000000001.jsonl",
+                          "garage/cortes/" + hoy + "/0000000001-0000000001.jsonl",
+                          "garage/fotos/a.jpg", "garage/fotos/b.jpg", "garage/fotos/b_patente.jpg",
+                          "garage/historial/" + hoy + "/0000000001-0000000003.jsonl",
+                          "garage/pasadas/" + hoy + "/0000000001-0000000002.jsonl"]
 
         with sesion(c.db) as con:
             con.execute("DELETE FROM nube_subidos")
         (c.fotos / "a.jpg").unlink()
         assert subir(c)["fotos"] == 2                       # las otras ya estaban: no falla
-        assert verificar(c)["fotos_borradas"] == ["a.jpg"]
+        with sesion(c.db) as con:
+            con.execute("DELETE FROM cobros")
+        v = verificar(c)
+        assert v["fotos_borradas"] == ["a.jpg"] and problemas(v) == {"cobros": (1, 0)}
+        with sesion(c.db) as con:
+            registrar_cobro(con, "2026-12-17T23:41:00", "AB123CD", 9000, "efectivo", "Juan", "pedro")
         assert verificar(c, recuperar_fotos=True)["fotos_recuperadas"] == 1
         assert verificar(c)["ok"]
 
@@ -176,3 +207,43 @@ def test_panel_sin_copia_configurada(cfg, monkeypatch):
     d.post("/api/login", json={"usuario": "duena", "clave": CLAVE}, headers=CSRF)
     assert d.get("/api/nube").json()["configurada"] is False
     assert d.get("/api/nube/verificar").status_code == 409
+
+
+def test_detecta_pasadas_cobros_y_cortes_borrados_o_cambiados(cfg):
+    subir(cfg)
+    with sesion(cfg.db) as con:
+        con.execute("DELETE FROM pasadas WHERE camara = 'salida'")   # "el auto nunca salió"
+        con.execute("UPDATE cobros SET monto = 3000")                 # cobró 9000, declara 3000
+        con.execute("DELETE FROM cortes_camara")                      # tapó la cámara y lo borró
+    v = verificar(cfg)
+    assert not v["ok"]
+    assert problemas(v) == {"pasadas": (1, 0), "cobros": (0, 1), "cortes": (1, 0)}
+    assert v["tablas"]["pasadas"]["borrados"] == [{"id": 2, "nube": "2026-12-17 23:40 salida AB123CD"}]
+    assert v["tablas"]["cobros"]["distintos"] == [{
+        "id": 1, "nube": "2026-12-17 23:41 AB123CD $9.000 (cargó pedro)",
+        "garage": "2026-12-17 23:41 AB123CD $3.000 (cargó pedro)"}]
+    assert v["tablas"]["cortes"]["borrados"][0]["nube"] == "salida tapada de 2026-12-17 02:10 a 02:40"
+
+
+def test_un_registro_borrado_antes_de_subirse_y_reemplazado(cfg):
+    """Si se borra la última fila y se agrega otra, reusa el id: también se nota."""
+    subir(cfg)
+    with sesion(cfg.db) as con:
+        con.execute("DELETE FROM cobros WHERE id = 1")
+        registrar_cobro(con, "2026-12-17T23:41:00", "AB123CD", 3000, "efectivo", "Juan", "pedro")
+        assert con.execute("SELECT MAX(id) FROM cobros").fetchone()[0] == 1
+    assert subir(cfg)["cobros"] == 0
+    assert problemas(verificar(cfg)) == {"cobros": (0, 1)}
+
+
+def test_verificar_solo_los_ultimos_dias(cfg, tmp_path):
+    subir(cfg)
+    vieja = tmp_path / "nube" / "cobros" / "2020-01-01"
+    vieja.mkdir()
+    (vieja / "0000000099-0000000099.jsonl").write_text(json.dumps(
+        {"id": 99, "hora": "2020-01-01T10:00:00", "patente": "AAA111", "monto": 1, "medio": None,
+         "operador": None, "cargado_por": None}) + "\n")
+    assert problemas(verificar(cfg)) == {"cobros": (1, 0)}
+    v = verificar(cfg, dias=7)
+    assert v["ok"] and v["tablas"]["cobros"]["en_nube"] == 1
+    assert v["historial_nube_integro"]

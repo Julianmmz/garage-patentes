@@ -269,10 +269,11 @@ o nginx) y poné `GARAGE_COOKIE_SEGURA=1`, para que la cookie no viaje sin cifra
 
 ## Copia fuera del garage
 
-Las fotos y el historial se copian a un bucket compatible con S3 (AWS S3, Cloudflare R2,
-Backblaze B2, MinIO) o a una carpeta, por ejemplo un disco de red en otro lugar. Así, si
-alguien borra una foto o toca la base en la computadora del garage, la copia sigue estando
-y el dueño se entera.
+Las pasadas, los cobros, los cortes de cámara, las fotos y el historial se copian a un
+bucket compatible con S3 (AWS S3, Cloudflare R2, Backblaze B2, MinIO) o a una carpeta,
+por ejemplo un disco de red en otro lugar. Así, si alguien borra una pasada, baja el
+monto de un cobro, borra una foto o toca la base en la computadora del garage, la copia
+sigue estando y el dueño se entera.
 
 ```bash
 export GARAGE_NUBE_BUCKET=mi-garage-copia
@@ -284,19 +285,23 @@ python -m app.cli nube subir                # una vez
 python -m app.cli nube subir --seguir       # cada minuto (GARAGE_NUBE_CADA), como servicio
 python -m app.cli nube estado
 python -m app.cli nube verificar            # compara el garage con la copia
+python -m app.cli nube verificar --dias 7   # solo lo subido en la última semana
 python -m app.cli nube verificar --recuperar-fotos
 ```
 
 Con `vivo` y la copia configurada, se sube sola cada minuto mientras se leen las cámaras.
 
 - **Nunca pisa ni borra lo que subió.** Cada archivo se sube con `If-None-Match: *`: si
-  ya existe en la nube, el servidor lo rechaza. El historial se sube en tandas nuevas,
-  sin reescribir las anteriores.
+  ya existe en la nube, el servidor lo rechaza. Las filas de la base se suben en tandas
+  nuevas (`cobros/2026-12-18/0000000001-0000000050.jsonl`), sin reescribir las anteriores.
 - **Las fotos se escriben completas antes de subirse** (a un temporal que después se
   renombra), así nunca queda en la nube una foto a medio guardar.
-- **Comparar con la copia** (en el panel o con `nube verificar`) muestra las fotos
-  borradas o cambiadas en el garage, y los registros del historial borrados o cambiados,
-  incluso si alguien rehízo los hashes. También revisa la cadena de la copia en sí.
+- **Comparar con la copia** (en el panel o con `nube verificar`) muestra las pasadas,
+  cobros, cortes y registros del historial borrados o cambiados en el garage, con cómo
+  estaban en la copia (por ejemplo: "cobro #3: en la copia $9.000, en el garage $3.000").
+  También las fotos borradas o cambiadas, y los registros del historial aunque alguien
+  haya rehecho los hashes. El sistema nunca edita ni borra pasadas, cobros ni cortes,
+  así que cualquier diferencia es un cambio hecho por fuera.
 - **El panel muestra el estado de la copia** solo al dueño: cuándo fue la última, qué
   falta subir y el último error. Si pasan 15 minutos sin copia (por ejemplo, porque
   desenchufaron internet), se pone en rojo.
@@ -319,7 +324,8 @@ panel (login, bloqueo, sesiones vencidas, fotos, token de la caja, roles, migrac
 de bases viejas e historial: qué se registra, que no se guarden claves y que detecte
 registros editados o borrados) y la copia fuera del garage (contra una carpeta y
 contra S3 simulado con moto: que no pise nada, que detecte y recupere fotos borradas,
-y que encuentre registros borrados aunque se hayan rehecho los hashes).
+que encuentre pasadas, cobros y cortes borrados o cambiados, y registros del historial
+borrados aunque se hayan rehecho los hashes).
 
 ## Limitaciones y próximos pasos
 
@@ -335,9 +341,10 @@ y que encuentre registros borrados aunque se hayan rehecho los hashes).
   garage antes de la siguiente copia (hasta un minuto, o más si se corta internet) se
   pierde. El panel avisa si la copia se atrasa, pero no lo puede evitar.
 - **La copia la probé con S3 simulado** (moto), no con una cuenta real de AWS, R2 o B2.
-- **Se copian las fotos y el historial, no las pasadas ni los cobros.** Las fotos son
-  la prueba de cada pasada, pero si alguien borra pasadas de la base, la comparación no
-  lo muestra todavía.
+- **La comparación avisa, pero no restaura filas.** Si borran una pasada o un cobro,
+  la conciliación de la noche se calcula con lo que quedó en el garage: la diferencia
+  se ve al comparar con la copia, no en las alertas. Las fotos sí se pueden recuperar.
+- **Los abonados no se copian**: se cargan desde un CSV que el dueño ya tiene.
 - **El bloqueo por intentos se guarda en memoria**: se reinicia si se reinicia el
   servidor. Para un panel con pocos usuarios alcanza.
 - **Datos personales**: en Argentina rige la Ley 25.326. Hace falta un cartel que
